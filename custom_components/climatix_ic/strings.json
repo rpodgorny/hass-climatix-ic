@@ -8,12 +8,20 @@
           "username": "Email",
           "password": "Password",
           "totp_secret": "TOTP secret (base32)"
+        },
+        "data_description": {
+          "username": "The email address you use to sign in to Climatix IC.",
+          "password": "Your Climatix IC account password.",
+          "totp_secret": "The base32 setup key behind your authenticator app's QR code — letters A–Z and digits 2–7, for example JBSWY3DPEHPK3PXP. This is NOT the 6-digit code. See the repository README for how to recover it from an existing QR."
         }
       },
       "plant": {
         "title": "Select plant",
         "data": {
           "plant_id": "Plant"
+        },
+        "data_description": {
+          "plant_id": "The heating plant to add. Only plants your account has access to are listed."
         }
       },
       "reauth_confirm": {
@@ -23,6 +31,11 @@
           "username": "Email",
           "password": "Password",
           "totp_secret": "TOTP secret (base32)"
+        },
+        "data_description": {
+          "username": "The email address you use to sign in to Climatix IC.",
+          "password": "Your Climatix IC account password.",
+          "totp_secret": "The base32 setup key behind your authenticator app's QR code, not the 6-digit code. Re-enter it only if it changed; otherwise paste the same value again."
         }
       }
     },
@@ -42,6 +55,9 @@
         "title": "Climatix IC options",
         "data": {
           "scan_interval": "Poll interval (seconds)"
+        },
+        "data_description": {
+          "scan_interval": "How often to re-read every datapoint from the Climatix cloud. Each poll re-reads the whole plant, so keep this reasonable — the default is 120 seconds."
         }
       }
     }
