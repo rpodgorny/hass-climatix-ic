@@ -1,5 +1,9 @@
 # Climatix IC — Home Assistant integration
 
+[![HACS: custom](https://img.shields.io/badge/HACS-custom-41BDF5.svg)](https://hacs.xyz/docs/faq/custom_repositories)
+[![Validate](https://github.com/rpodgorny/hass-climatix-ic/actions/workflows/validate.yml/badge.svg)](https://github.com/rpodgorny/hass-climatix-ic/actions/workflows/validate.yml)
+[![License: GPL v3](https://img.shields.io/badge/License-GPLv3-blue.svg)](LICENSE)
+
 Pulls temperatures, pump states and other datapoints from a Siemens **Climatix IC**
 heating plant into Home Assistant. No cloud broker, no Docker, no YAML — add it from
 the UI, enter your account, and the plant's datapoints show up as entities.
@@ -8,11 +12,35 @@ It logs in to the Climatix IC cloud the same way the web UI does (Azure AD B2C +
 authenticator TOTP), auto-discovers every datapoint on the plant's web overview page,
 and polls their values. Entity names, units and types come straight from Climatix.
 
-## Install (HACS)
+## Installation
+
+### HACS (custom repository)
+
+[![Open in HACS](https://my.home-assistant.io/badges/hacs_repository.svg)](https://my.home-assistant.io/redirect/hacs_repository/?owner=rpodgorny&repository=hass-climatix-ic&category=integration)
+
+Or manually:
 
 1. HACS → ⋮ → **Custom repositories** → add `https://github.com/rpodgorny/hass-climatix-ic`, category **Integration**.
 2. Install **Climatix IC**, then restart Home Assistant.
 3. **Settings → Devices & Services → Add Integration → Climatix IC.**
+
+### Icon
+
+The integration ships its own artwork in `custom_components/climatix_ic/brand/`
+(`icon.png` 256×256, `icon@2x.png` 512×512). The thermometer glyph is from
+[Material Design Icons](https://pictogrammers.com/library/mdi/) (Apache-2.0),
+deliberately generic — no Siemens logo; see
+[`brand/ATTRIBUTION.md`](custom_components/climatix_ic/brand/ATTRIBUTION.md).
+Since [Home Assistant 2026.3](https://developers.home-assistant.io/blog/2026/02/24/brands-proxy-api/)
+these are served straight from the integration through HA's brands proxy — no
+submission to [home-assistant/brands](https://github.com/home-assistant/brands)
+and no manifest entry required. On older Home Assistant the UI falls back to a
+default icon.
+
+### Manual
+
+Copy `custom_components/climatix_ic/` into your Home Assistant
+`config/custom_components/` directory and restart.
 
 ## Configure
 
