@@ -1,0 +1,300 @@
+"""Offline tests for the Climatix IC client.
+
+`client.py` imports no Home Assistant by design, so everything below runs with
+`requests` as the only dependency and never touches the network::
+
+    python3 tests/test_client.py
+
+The TOTP is the piece worth pinning hardest. A wrong code is indistinguishable
+from a wrong password from the outside — the tenant just refuses the login —
+and the replay guard exists because Climatix rejects a code reused within its
+window, which happens naturally when the config flow validates and the
+coordinator then logs in seconds later.
+"""
+
+from __future__ import annotations
+
+import importlib.util
+import sys
+import types
+from pathlib import Path
+
+_PKG = Path(__file__).resolve().parents[1] / "custom_components" / "climatix_ic"
+_pkg = types.ModuleType("cx")
+_pkg.__path__ = [str(_PKG)]  # type: ignore[attr-defined]
+sys.modules["cx"] = _pkg
+
+_spec = importlib.util.spec_from_file_location("cx.client", _PKG / "client.py")
+client = importlib.util.module_from_spec(_spec)
+sys.modules["cx.client"] = client
+_spec.loader.exec_module(client)
+
+
+# --- TOTP -----------------------------------------------------------------
+
+# RFC 6238 appendix B, SHA-1 rows. The secret is the ASCII string
+# "12345678901234567890"; the RFC prints 8-digit codes, so a 6-digit
+# implementation must produce their last six digits.
+_RFC_SECRET = "GEZDGNBVGY3TQOJQGEZDGNBVGY3TQOJQ"
+_RFC_VECTORS = [
+    (59, "287082"),
+    (1111111109, "081804"),
+    (1111111111, "050471"),
+    (1234567890, "005924"),
+    (2000000000, "279037"),
+    (20000000000, "353130"),
+]
+
+
+def _totp_at(secret: str, now: float) -> str:
+    """Run totp() with the clock frozen at ``now`` and sleeping disabled."""
+    real_time, real_sleep = client.time.time, client.time.sleep
+    client.time.time = lambda: now
+    client.time.sleep = lambda _s: None
+    client._last_totp_counter = None
+    try:
+        return client.totp(secret)
+    finally:
+        client.time.time, client.time.sleep = real_time, real_sleep
+
+
+def test_totp_matches_the_rfc_6238_vectors():
+    """Pinned against the standard, not against our own output."""
+    for now, expected in _RFC_VECTORS:
+        got = _totp_at(_RFC_SECRET, now)
+        assert got == expected, f"t={now}: {got} != {expected}"
+        assert len(got) == 6 and got.isdigit()
+
+
+def test_totp_pads_short_codes_to_six_digits():
+    """The truncation can produce a value below 100000; it must not be shortened.
+
+    A five-character code is rejected outright, and it only happens for roughly
+    one window in ten, so it will not show up in casual testing.
+    """
+    for base in range(0, 200000, 7):
+        code = _totp_at(_RFC_SECRET, base * 30.0)
+        assert len(code) == 6, f"t={base * 30}: {code!r}"
+
+
+def test_totp_never_reuses_a_window():
+    """A code already used in this process must not be handed out again.
+
+    Climatix treats it as a replay. Two logins seconds apart is the normal
+    case: the config flow validates credentials, then the coordinator's first
+    refresh logs in again.
+    """
+    slept = []
+    real_time, real_sleep = client.time.time, client.time.sleep
+    now = [1000.0]
+    client.time.time = lambda: now[0]
+
+    def fake_sleep(s):
+        slept.append(s)
+        now[0] += s  # honour the sleep, as the real clock would
+
+    client.time.sleep = fake_sleep
+    client._last_totp_counter = None
+    try:
+        first = client.totp(_RFC_SECRET)
+        first_counter = client._last_totp_counter
+        second = client.totp(_RFC_SECRET)
+        second_counter = client._last_totp_counter
+    finally:
+        client.time.time, client.time.sleep = real_time, real_sleep
+
+    assert slept, "did not wait for a fresh window"
+    assert second_counter == first_counter + 1, (first_counter, second_counter)
+    assert first != second
+
+
+def test_totp_avoids_the_tail_of_a_window():
+    """A code generated at t+28 could expire mid-login, so wait it out."""
+    real_time, real_sleep = client.time.time, client.time.sleep
+    # Windows are aligned to the epoch, so "28s in" means now % 30 == 28.
+    now = [1048.0]
+    assert now[0] % 30 == 28, "fixture is not in the tail of a window"
+    client.time.time = lambda: now[0]
+    slept = []
+
+    def fake_sleep(s):
+        slept.append(s)
+        now[0] += s
+
+    client.time.sleep = fake_sleep
+    client._last_totp_counter = None
+    try:
+        client.totp(_RFC_SECRET)
+    finally:
+        client.time.time, client.time.sleep = real_time, real_sleep
+    assert slept, "used a code from the last two seconds of a window"
+
+
+# --- descriptor mapping ---------------------------------------------------
+
+
+def test_describe_routes_by_unit_then_by_value():
+    """A unit means numeric sensor; On/Off with no unit means binary_sensor."""
+    temp = client.describe("Outside temp", "12.5", "°C")
+    assert temp == {
+        "component": "sensor",
+        "unit": "°C",
+        "temperature": True,
+        "numeric": True,
+    }
+
+    pct = client.describe("Valve", "40", "%")
+    assert pct["component"] == "sensor"
+    assert pct["numeric"] is True
+    assert pct["temperature"] is False
+
+    for state in ("On", "Off"):
+        assert client.describe("Pump", state, "") == {"component": "binary_sensor"}
+
+    text = client.describe("Mode", "Comfort", "")
+    assert text == {"component": "sensor", "numeric": False}
+
+
+def test_describe_prefers_the_unit_over_an_onoff_value():
+    """A datapoint carrying a unit is numeric even if it currently reads "On".
+
+    Unit-bearing datapoints are numeric by definition; classifying one as a
+    binary_sensor because of a transient sample would strip its unit and its
+    history.
+    """
+    d = client.describe("Something", "On", "%")
+    assert d["component"] == "sensor"
+    assert d["numeric"] is True
+
+
+def test_slugify_is_safe_for_entity_ids():
+    """Captions are free text from the controller and end up in entity_ids."""
+    assert client.slugify("Boiler temp setpoint") == "boiler_temp_setpoint"
+    assert client.slugify("Výstup °C / 2") == "v_stup_c_2"
+    assert client.slugify("---") == ""
+    assert client.slugify("  Trailing  ") == "trailing"
+    assert not client.slugify("A B").startswith("_")
+    assert not client.slugify("A B").endswith("_")
+
+
+# --- HTML scraping --------------------------------------------------------
+
+
+def test_settings_block_is_extracted_from_the_login_page():
+    """Azure B2C hides the CSRF token and hostnames in an inline JS object."""
+    html = """<html><script>
+        var SETTINGS = {"transId":"abc","csrf":"tok","hosts":{"tenant":"/t","policy":"p"}};
+        var OTHER = 1;
+    </script></html>"""
+    st = client.ClimatixClient._settings(html)
+    assert st["csrf"] == "tok"
+    assert st["hosts"]["tenant"] == "/t"
+    assert client.ClimatixClient._settings("<html>no settings</html>") is None
+
+
+def test_input_value_extraction():
+    """The confirmed-page form fields are read straight out of the markup."""
+    html = '<input type="hidden" name="state" value="xyz123" /><input name="other" value="q">'
+    assert client.ClimatixClient._input_value(html, "state") == "xyz123"
+    assert client.ClimatixClient._input_value(html, "missing") is None
+
+
+# --- datapoint reads ------------------------------------------------------
+
+
+def _client_with(ajax):
+    c = client.ClimatixClient("u", "p", _RFC_SECRET, plant_id="plant")
+    c._ajax = ajax
+    c._ensure = lambda: None
+    return c
+
+
+def test_no_reading_sentinels_become_none():
+    """The controller prints dashes for a datapoint it has no value for.
+
+    Passed through as a string they would land in HA as the literal "----",
+    which for a numeric sensor is an unparseable state rather than "unknown".
+    """
+    for blank in ("----", "---", "", "  "):
+        c = _client_with(lambda service, **kw: {"value": blank, "unit": ""})
+        assert c.get_dp(1) == (None, ""), blank
+    c = _client_with(lambda service, **kw: {"value": " 21.5 ", "unit": "°C"})
+    assert c.get_dp(1) == ("21.5", "°C")
+
+
+def test_discover_dedupes_by_id_and_disambiguates_repeated_captions():
+    """Captions repeat across a plant; entity names must still be distinct.
+
+    The same datapoint can also appear twice on the overview diagram, which
+    would otherwise create two entities fighting over one unique_id.
+    """
+    page = {
+        "DIE_Dp_Ary": [
+            {"Dp_Obj": {"PlantItemId": 11}, "DpTxt_Obj": {"Txt": "Temp"}},
+            {"Dp_Obj": {"PlantItemId": 12}, "DpTxt_Obj": {"Txt": "Temp"}},
+            {"Dp_Obj": {"PlantItemId": 11}, "DpTxt_Obj": {"Txt": "Temp"}},  # duplicate
+            {"Dp_Obj": {"PlantItemId": 13}, "DpTxt_Obj": {"Txt": "Unique"}},
+            {"Dp_Obj": {"PlantItemId": 14}, "DpTxt_Obj": {}},  # no caption at all
+        ]
+    }
+
+    def ajax(service, **params):
+        if service == "getDiagramPage":
+            return page
+        return {"value": "1", "unit": "°C"}
+
+    c = _client_with(ajax)
+    c._entry_page_id = lambda: "1"
+    out = c.discover()
+
+    assert [d["pid"] for d in out] == [11, 12, 13, 14], "duplicate pid not dropped"
+    names = {d["pid"]: d["name"] for d in out}
+    assert names[11] == "Temp (11)"
+    assert names[12] == "Temp (12)"
+    assert names[13] == "Unique", "a unique caption must not be decorated"
+    assert names[14] == "dp14", "missing caption should fall back to the id"
+    assert all(d["slug"] == client.slugify(d["name"].split(" (")[0]) for d in out)
+
+
+def test_read_values_relogs_in_once_then_gives_up():
+    """A stale session must be recovered from exactly once, not looped on."""
+    calls = []
+
+    def ajax(service, **params):
+        calls.append(service)
+        raise client.SessionExpired("stale")
+
+    c = _client_with(ajax)
+    try:
+        c.read_values([{"pid": 1}])
+    except client.SessionExpired:
+        pass
+    else:
+        raise AssertionError("a permanently stale session was reported as success")
+    assert len(calls) == 2, f"expected one retry, got {len(calls)} attempts"
+
+
+def test_read_values_recovers_when_the_retry_succeeds():
+    """The common case: the session went stale, a re-login fixes it."""
+    state = {"fail": True}
+
+    def ajax(service, **params):
+        if state["fail"]:
+            state["fail"] = False
+            raise client.SessionExpired("stale")
+        return {"value": "42", "unit": "°C"}
+
+    c = _client_with(ajax)
+    assert c.read_values([{"pid": 7}]) == {7: "42"}
+
+
+def _main():
+    tests = [v for k, v in sorted(globals().items()) if k.startswith("test_")]
+    for test in tests:
+        test()
+        print(f"ok  {test.__name__}")
+    print(f"\n{len(tests)} passed")
+
+
+if __name__ == "__main__":
+    _main()
