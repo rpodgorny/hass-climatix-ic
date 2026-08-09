@@ -37,7 +37,7 @@ jobs:
       - uses: actions/setup-python@v7
         with:
           python-version: "3.12"
-      # client.py imports requests at module level, so the tests need it —
+      # client.py imports aiohttp at module level, so the tests need it —
       # but no Home Assistant.
-      - run: pip install requests
+      - run: pip install aiohttp
       - run: python3 tests/test_client.py

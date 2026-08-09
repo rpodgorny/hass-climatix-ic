@@ -6,6 +6,9 @@ from homeassistant.config_entries import ConfigEntry
 from homeassistant.const import CONF_PASSWORD, CONF_USERNAME, Platform
 from homeassistant.core import HomeAssistant
 
+import aiohttp
+from homeassistant.helpers.aiohttp_client import async_create_clientsession
+
 from .client import ClimatixClient
 from .const import CONF_PLANT_ID, CONF_SCAN_INTERVAL, CONF_TOTP_SECRET, DEFAULT_SCAN_INTERVAL
 from .coordinator import ClimatixCoordinator
@@ -22,6 +25,11 @@ async def async_setup_entry(hass: HomeAssistant, entry: ClimatixConfigEntry) -> 
         entry.data[CONF_PASSWORD],
         entry.data[CONF_TOTP_SECRET],
         entry.data[CONF_PLANT_ID],
+        # A dedicated session, not the shared one: the whole login is
+        # cookie-based, so its jar must not be shared with other integrations.
+        session=async_create_clientsession(
+            hass, cookie_jar=aiohttp.CookieJar(quote_cookie=False)
+        ),
     )
     scan = entry.options.get(CONF_SCAN_INTERVAL, DEFAULT_SCAN_INTERVAL)
     coordinator = ClimatixCoordinator(hass, client, scan)

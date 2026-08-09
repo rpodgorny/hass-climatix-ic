@@ -1,7 +1,7 @@
 """Offline tests for the Climatix IC client.
 
 `client.py` imports no Home Assistant by design, so everything below runs with
-`requests` as the only dependency and never touches the network::
+`aiohttp` as the only dependency and never touches the network::
 
     python3 tests/test_client.py
 
@@ -14,6 +14,7 @@ coordinator then logs in seconds later.
 
 from __future__ import annotations
 
+import asyncio
 import importlib.util
 import sys
 import types
@@ -46,16 +47,20 @@ _RFC_VECTORS = [
 ]
 
 
+async def _noop_sleep(_seconds):
+    """Stand-in for asyncio.sleep so a frozen clock does not stall the test."""
+
+
 def _totp_at(secret: str, now: float) -> str:
     """Run totp() with the clock frozen at ``now`` and sleeping disabled."""
-    real_time, real_sleep = client.time.time, client.time.sleep
+    real_time, real_sleep = client.time.time, client.asyncio.sleep
     client.time.time = lambda: now
-    client.time.sleep = lambda _s: None
+    client.asyncio.sleep = _noop_sleep
     client._last_totp_counter = None
     try:
-        return client.totp(secret)
+        return asyncio.run(client.totp(secret))
     finally:
-        client.time.time, client.time.sleep = real_time, real_sleep
+        client.time.time, client.asyncio.sleep = real_time, real_sleep
 
 
 def test_totp_matches_the_rfc_6238_vectors():
@@ -85,23 +90,23 @@ def test_totp_never_reuses_a_window():
     refresh logs in again.
     """
     slept = []
-    real_time, real_sleep = client.time.time, client.time.sleep
+    real_time, real_sleep = client.time.time, client.asyncio.sleep
     now = [1000.0]
     client.time.time = lambda: now[0]
 
-    def fake_sleep(s):
+    async def fake_sleep(s):
         slept.append(s)
         now[0] += s  # honour the sleep, as the real clock would
 
-    client.time.sleep = fake_sleep
+    client.asyncio.sleep = fake_sleep
     client._last_totp_counter = None
     try:
-        first = client.totp(_RFC_SECRET)
+        first = asyncio.run(client.totp(_RFC_SECRET))
         first_counter = client._last_totp_counter
-        second = client.totp(_RFC_SECRET)
+        second = asyncio.run(client.totp(_RFC_SECRET))
         second_counter = client._last_totp_counter
     finally:
-        client.time.time, client.time.sleep = real_time, real_sleep
+        client.time.time, client.asyncio.sleep = real_time, real_sleep
 
     assert slept, "did not wait for a fresh window"
     assert second_counter == first_counter + 1, (first_counter, second_counter)
@@ -110,24 +115,66 @@ def test_totp_never_reuses_a_window():
 
 def test_totp_avoids_the_tail_of_a_window():
     """A code generated at t+28 could expire mid-login, so wait it out."""
-    real_time, real_sleep = client.time.time, client.time.sleep
+    real_time, real_sleep = client.time.time, client.asyncio.sleep
     # Windows are aligned to the epoch, so "28s in" means now % 30 == 28.
     now = [1048.0]
     assert now[0] % 30 == 28, "fixture is not in the tail of a window"
     client.time.time = lambda: now[0]
     slept = []
 
-    def fake_sleep(s):
+    async def fake_sleep(s):
         slept.append(s)
         now[0] += s
 
-    client.time.sleep = fake_sleep
+    client.asyncio.sleep = fake_sleep
     client._last_totp_counter = None
     try:
-        client.totp(_RFC_SECRET)
+        asyncio.run(client.totp(_RFC_SECRET))
     finally:
-        client.time.time, client.time.sleep = real_time, real_sleep
+        client.time.time, client.asyncio.sleep = real_time, real_sleep
     assert slept, "used a code from the last two seconds of a window"
+
+
+# --- session shape --------------------------------------------------------
+
+
+def test_session_for_disables_cookie_quoting():
+    """aiohttp quotes cookie values; Azure B2C cannot read them if it does.
+
+    Its encrypted `x-ms-cpim-*` cookies are full of `+`, `/` and `=`, which
+    aiohttp wraps in double quotes. B2C then fails to decrypt its own cookie and
+    answers the login POST with a bare `400 Bad Request` and no explanation —
+    the single hardest failure in this client to diagnose, and the only reason
+    the old `requests` version worked is that it never quoted them.
+    """
+    async def check():
+        # A CookieJar binds to the running loop, so it must be built inside one.
+        session = client.session_for()
+        try:
+            return session.cookie_jar._quote_cookie
+        finally:
+            await session.close()
+
+    assert asyncio.run(check()) is False
+
+
+def test_login_refuses_a_quoting_session():
+    """Fail loudly at login rather than with an unexplained 400 later."""
+    import aiohttp
+
+    async def attempt():
+        async with aiohttp.ClientSession(
+            cookie_jar=aiohttp.CookieJar(quote_cookie=True)
+        ) as session:
+            c = client.ClimatixClient("u", "p", _RFC_SECRET, session=session)
+            await c.login()
+
+    try:
+        asyncio.run(attempt())
+    except client.ClimatixError as err:
+        assert "quote_cookie" in str(err), err
+    else:
+        raise AssertionError("a quoting cookie jar was accepted")
 
 
 # --- descriptor mapping ---------------------------------------------------
@@ -204,8 +251,15 @@ def test_input_value_extraction():
 
 def _client_with(ajax):
     c = client.ClimatixClient("u", "p", _RFC_SECRET, plant_id="plant")
-    c._ajax = ajax
-    c._ensure = lambda: None
+
+    async def _async_ajax(service, **params):
+        return ajax(service, **params)
+
+    async def _noop_ensure():
+        return None
+
+    c._ajax = _async_ajax
+    c._ensure = _noop_ensure
     return c
 
 
@@ -217,9 +271,9 @@ def test_no_reading_sentinels_become_none():
     """
     for blank in ("----", "---", "", "  "):
         c = _client_with(lambda service, **kw: {"value": blank, "unit": ""})
-        assert c.get_dp(1) == (None, ""), blank
+        assert asyncio.run(c.get_dp(1)) == (None, ""), blank
     c = _client_with(lambda service, **kw: {"value": " 21.5 ", "unit": "°C"})
-    assert c.get_dp(1) == ("21.5", "°C")
+    assert asyncio.run(c.get_dp(1)) == ("21.5", "°C")
 
 
 def test_discover_dedupes_by_id_and_disambiguates_repeated_captions():
@@ -244,8 +298,11 @@ def test_discover_dedupes_by_id_and_disambiguates_repeated_captions():
         return {"value": "1", "unit": "°C"}
 
     c = _client_with(ajax)
-    c._entry_page_id = lambda: "1"
-    out = c.discover()
+    async def _entry():
+        return "1"
+
+    c._entry_page_id = _entry
+    out = asyncio.run(c.discover())
 
     assert [d["pid"] for d in out] == [11, 12, 13, 14], "duplicate pid not dropped"
     names = {d["pid"]: d["name"] for d in out}
@@ -266,7 +323,7 @@ def test_read_values_relogs_in_once_then_gives_up():
 
     c = _client_with(ajax)
     try:
-        c.read_values([{"pid": 1}])
+        asyncio.run(c.read_values([{"pid": 1}]))
     except client.SessionExpired:
         pass
     else:
@@ -285,7 +342,7 @@ def test_read_values_recovers_when_the_retry_succeeds():
         return {"value": "42", "unit": "°C"}
 
     c = _client_with(ajax)
-    assert c.read_values([{"pid": 7}]) == {7: "42"}
+    assert asyncio.run(c.read_values([{"pid": 7}])) == {7: "42"}
 
 
 def _main():

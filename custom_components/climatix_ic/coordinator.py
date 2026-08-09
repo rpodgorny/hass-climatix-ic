@@ -21,15 +21,11 @@ class ClimatixCoordinator(DataUpdateCoordinator[dict]):
         self.descriptors: list[dict] | None = None
 
     async def _async_update_data(self) -> dict:
-        def work() -> dict:
-            if self.client.s is None:
-                self.client.login()
-            if self.descriptors is None:
-                self.descriptors = self.client.discover()
-            return self.client.read_values(self.descriptors)
-
         try:
-            return await self.hass.async_add_executor_job(work)
+            if self.descriptors is None:
+                # discover() authenticates and opens the plant session itself.
+                self.descriptors = await self.client.discover()
+            return await self.client.read_values(self.descriptors)
         except AuthError as e:
             raise ConfigEntryAuthFailed(str(e)) from e
         except ClimatixError as e:

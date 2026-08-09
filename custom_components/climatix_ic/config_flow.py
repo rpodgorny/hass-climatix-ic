@@ -14,6 +14,9 @@ from homeassistant.config_entries import (
 from homeassistant.const import CONF_PASSWORD, CONF_USERNAME
 from homeassistant.core import callback
 
+import aiohttp
+from homeassistant.helpers.aiohttp_client import async_create_clientsession
+
 from .client import AuthError, ClimatixClient
 from .const import (
     CONF_PLANT_ID,
@@ -47,10 +50,16 @@ class ClimatixConfigFlow(ConfigFlow, domain=DOMAIN):
         errors: dict[str, str] = {}
         if user_input is not None:
             client = ClimatixClient(
-                user_input[CONF_USERNAME], user_input[CONF_PASSWORD], user_input[CONF_TOTP_SECRET]
+                user_input[CONF_USERNAME],
+                user_input[CONF_PASSWORD],
+                user_input[CONF_TOTP_SECRET],
+                session=async_create_clientsession(
+                    self.hass, cookie_jar=aiohttp.CookieJar(quote_cookie=False)
+                ),
             )
             try:
-                plants = await self.hass.async_add_executor_job(_login_and_list, client)
+                await client.login()
+                plants = await client.list_plants()
             except AuthError:
                 errors["base"] = "invalid_auth"
             except Exception:  # noqa: BLE001 - surfaced to the user as a generic error
@@ -76,10 +85,15 @@ class ClimatixConfigFlow(ConfigFlow, domain=DOMAIN):
         entry = self._get_reauth_entry()
         if user_input is not None:
             client = ClimatixClient(
-                user_input[CONF_USERNAME], user_input[CONF_PASSWORD], user_input[CONF_TOTP_SECRET]
+                user_input[CONF_USERNAME],
+                user_input[CONF_PASSWORD],
+                user_input[CONF_TOTP_SECRET],
+                session=async_create_clientsession(
+                    self.hass, cookie_jar=aiohttp.CookieJar(quote_cookie=False)
+                ),
             )
             try:
-                await self.hass.async_add_executor_job(client.login)
+                await client.login()
             except AuthError:
                 errors["base"] = "invalid_auth"
             except Exception:  # noqa: BLE001
@@ -123,8 +137,3 @@ class ClimatixOptionsFlow(OptionsFlow):
         )
         return self.async_show_form(step_id="init", data_schema=schema)
 
-
-def _login_and_list(client: ClimatixClient) -> list[dict]:
-    """Blocking: validate credentials and return the account's plants."""
-    client.login()
-    return client.list_plants()
