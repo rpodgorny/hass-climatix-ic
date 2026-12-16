@@ -63,9 +63,9 @@ class ClimatixConfigFlow(ConfigFlow, domain=DOMAIN):
         self._done = 0
         self._total: int | None = None
         self._last_refresh = 0.0
-        # Set once the entry has been claimed, so a duplicate re-entry racing
-        # the task's done callback cannot create a second one.
-        self._entry_created = False
+        # The sweep's failure, recorded by the task so the progress step can
+        # hand over without raising into the flow manager.
+        self._discover_error: str | None = None
 
     async def async_step_user(self, user_input: dict[str, Any] | None = None) -> ConfigFlowResult:
         errors: dict[str, str] = {}
@@ -195,6 +195,9 @@ class ClimatixConfigFlow(ConfigFlow, domain=DOMAIN):
             and self._get_reconfigure_entry().unique_id == plant["id"]
         ):
             self._abort_if_unique_id_configured()
+        # The flow's client was built before the plant was known, and the
+        # RemoteWeb session the sweep reads through is opened per plant.
+        self._client.plant_id = plant["id"]
         self._plant = plant
         return await self.async_step_discover()
 
@@ -204,32 +207,37 @@ class ClimatixConfigFlow(ConfigFlow, domain=DOMAIN):
         The sweep is one request per datapoint — minutes on a large plant,
         far too long to block the form on — so it runs as a task and the
         dialog shows a progress step. _on_progress re-enters this step,
-        through async_configure, to refresh the counts while the task runs;
-        Home Assistant re-enters it once more when the task finishes, and
-        that re-entry takes the result and creates the entry — or, on a
-        reconfigure flow, updates the entry being reconfigured.
+        through async_configure, to refresh the counts while the task runs.
+
+        When the task finishes, this step may only hand over: the flow
+        manager rejects any result other than show progress or show
+        progress done from a progress step. The sweep's outcome is claimed
+        in async_step_discovered, which the done hop lands on.
         """
         task = self._discover_task
         if task is None:
             task = self._discover_task = self.hass.async_create_task(self._async_discover())
-        if not task.done() or self._entry_created:
+        if not task.done():
             return self._progress_result()
-        # The task is done and this re-entry claims the result. A late refresh
-        # can race the done callback into a second re-entry; _entry_created
-        # turns that one into a no-op instead of a second config entry.
-        try:
-            descriptors = task.result()
-        except Exception:  # noqa: BLE001 - surfaced to the user as a flow error
-            LOGGER.exception("Climatix IC discovery failed")
-            # A reconfigure flow keeps its own credentials form; sending
-            # its next submit to the user step would start an add flow.
+        return self.async_show_progress_done(next_step_id="discovered")
+
+    async def async_step_discovered(self, user_input: dict[str, Any] | None = None) -> ConfigFlowResult:
+        """Claim the sweep's result: create or update the entry, or explain.
+
+        Reached through the progress step's done hop. The task records its
+        own failure instead of raising — an exception would travel with the
+        hop into the flow manager — so a failed sweep lands back on a
+        credentials form; a reconfigure flow keeps its own step id there,
+        so its resubmission cannot land in the add flow.
+        """
+        if self._discover_error:
             return self.async_show_form(
                 step_id="reconfigure" if self.source == SOURCE_RECONFIGURE else "user",
                 data_schema=USER_SCHEMA,
-                errors={"base": "cannot_connect"},
+                errors={"base": self._discover_error},
             )
+        descriptors = self._discover_task.result()
         self._stash_descriptors(descriptors)
-        self._entry_created = True
         if self.source == SOURCE_RECONFIGURE:
             # The reload picks up the stashed client and descriptors, so the
             # reconfigured entry does not sweep the plant a second time.
@@ -253,7 +261,13 @@ class ClimatixConfigFlow(ConfigFlow, domain=DOMAIN):
         )
 
     async def _async_discover(self) -> list[dict]:
-        return await self._client.discover(on_progress=self._on_progress)
+        """Run the sweep, recording any failure for the terminal step."""
+        try:
+            return await self._client.discover(on_progress=self._on_progress)
+        except Exception:  # noqa: BLE001 - surfaced to the user as a flow error
+            LOGGER.exception("Climatix IC discovery failed")
+            self._discover_error = "cannot_connect"
+            return []
 
     def _on_progress(self, done: int, total: int) -> None:
         """Note the sweep's position and re-render the dialog, at most every
@@ -268,6 +282,8 @@ class ClimatixConfigFlow(ConfigFlow, domain=DOMAIN):
 
     async def _async_refresh(self) -> None:
         """Re-enter the progress step so the dialog picks up the new counts."""
+        if self._discover_task is not None and self._discover_task.done():
+            return  # the sweep is over; the done hop hands the flow on
         try:
             await self.hass.config_entries.flow.async_configure(flow_id=self.flow_id)
         except UnknownFlow:
