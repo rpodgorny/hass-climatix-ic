@@ -178,16 +178,43 @@ function updateNextDataPoint() {
 //   service=getDp&plantItemId=' + DataPoints[ID].substr(2)
 ```
 
-A **chained round-robin: one `getDp` per tick** (250 ms timer + ~0.6 s
-request), cycling forever; the response handler advances `ID` and re-arms
-the timer. On page load the `dp<id>` divs are collected into `DataPoints`
-and the chain starts. A full pass over 30 DPs ≈ 24 s — and it never stops;
-that is the "live" feel. Updates pause in edit view
-(`UpdateDataPointActive = false`, `diagram_infra.js`); alarm state refreshes
-separately every 20 s. The web app is not *fast* — it *trickles*: layout
-paints instantly, values fill one-by-one, nothing is ever more than ~24 s
-stale. The integration speaks the identical protocol; it just does honest
-full sweeps instead of a rotation.
+A **chained round-robin: one `getDp` per tick**, cycling forever. Refinements
+that matter for mimicking it:
+
+- The polled set is **whatever `dp<id>` divs are on the currently rendered
+  page** — `initDataPointUpdate()` scans the DOM (each id once) and also
+  collects `unit*` divs into `DataPointUnits`. The web app never polls a
+  datapoint that is not on screen; tree datapoints are fetched only when the
+  user navigates to their page.
+- 250 ms is the **gap between fetches**, and the chain is strictly
+  sequential (`complete:` → `updateNextDataPoint()` → `ID++` (wraps) →
+  `setTimeout(..., 250)`). Each DP is really revisited every ~0.85 s
+  (250 ms + ~0.6 s request); a full pass over 30 DPs ≈ 25 s.
+- `PlantItemId == 0` entries render "? ? ?" locally **without a fetch**;
+  fetch errors render "---". Updates pause in edit view
+  (`UpdateDataPointActive = false`, `diagram_infra.js`).
+- `setNextDataPoint(id)` is a separate one-shot fetch helper outside the
+  cycle (e.g. after the value-correction dialog).
+
+### Complete timer map (all 18 assets)
+
+| timer | period | what it does | network? |
+|---|---|---|---|
+| DP round-robin (`updateDataPoint`) | 250 ms between chained fetches (~0.85 s/DP, ~25 s/pass of 30) | `getDp` for the next current-page `dp<id>` div | yes — 1 per tick |
+| `updateAlarmState` | 20 s | `getWebserverState` → alarm zone; **on the faults section it becomes `location.reload()` — a full page reload every 20 s** | yes — 1 call (or full reload) |
+| `updateEniStatePlant` | 20 s | `getEniStatePlant` → ENI summary badge | yes — 1 call |
+| `RefreshPeriodPix` | 60 s (`refresh_period_time`) | re-renders animated diagram elements from the already-loaded `DIE_Pix_Ary` | **no** |
+| `IconRun` | 1 s | cycles animated icon PNGs (only when `Max > 1`) | no |
+| `RefreshProgressbarTimer` | 1 s | upload progress UI | no |
+
+So the web app's entire network update profile is **one DP cursor over the
+current page + two single-call 20 s pollers**. There is no second datapoint
+round-robin, and no background polling of off-page datapoints. Failure
+handling: `alarmFailCtr`/`cloudFailCtr` give up after >3 consecutive
+failures. The web app is not *fast* — it *trickles*: layout paints instantly,
+values fill one-by-one, nothing is ever more than ~25 s stale. The
+integration speaks the identical protocol; it just does honest full sweeps
+instead of a rotation.
 
 ## Design implications
 
@@ -206,6 +233,10 @@ primitive). The levers are selection and cadence:
 - Future hook: `getDp`'s `hasEni`/`eniThreshold`/`state` +
   `getEniStatePlant`/`getEniStateMenu` could back an ENI energy-indicator
   feature.
+- Cheap-summary precedent: the web app's 20 s single-call pollers
+  (`getWebserverState`, `getEniStatePlant`) show that alarm/energy *badges*
+  cost ~1 request per cycle each — worth mirroring as low-cost sensor
+  entities independent of the DP cursor.
 
 ## Reproducing the measurements
 
