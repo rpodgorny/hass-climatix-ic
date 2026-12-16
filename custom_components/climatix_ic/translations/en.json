@@ -24,6 +24,10 @@
           "plant_id": "The heating plant to add. Only plants your account has access to are listed."
         }
       },
+      "discovered": {
+        "title": "Climatix IC",
+        "description": "Reading complete — **{count}** datapoints found."
+      },
       "reconfigure": {
         "title": "Climatix IC",
         "description": "Re-enter your Climatix IC credentials.",

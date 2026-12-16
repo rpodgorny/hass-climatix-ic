@@ -66,9 +66,13 @@ class ClimatixConfigFlow(ConfigFlow, domain=DOMAIN):
         # The sweep's failure, recorded by the task so the progress step can
         # hand over without raising into the flow manager.
         self._discover_error: str | None = None
+        # A sweep failure, stashed so the credentials form it lands on shows
+        # it exactly once — the hop's re-render re-enters that step and would
+        # otherwise log in again and drop it.
+        self._errors: dict[str, str] = {}
 
     async def async_step_user(self, user_input: dict[str, Any] | None = None) -> ConfigFlowResult:
-        errors: dict[str, str] = {}
+        errors = self._take_errors()
         if user_input is not None:
             client = ClimatixClient(
                 user_input[CONF_USERNAME],
@@ -133,7 +137,13 @@ class ClimatixConfigFlow(ConfigFlow, domain=DOMAIN):
         longer work, the credentials form is shown, like reauth.
         """
         entry = self._get_reconfigure_entry()
-        errors: dict[str, str] = {}
+        errors = self._take_errors()
+        if not user_input and errors:
+            # The hop's re-render re-entered this step after a failed sweep;
+            # show the failure once more instead of logging in again.
+            return self.async_show_form(
+                step_id="reconfigure", data_schema=USER_SCHEMA, errors=errors
+            )
         # The first call arrives with no input (the dialog just opened);
         # a non-empty dict is a resubmission of the credentials form.
         if user_input:
@@ -217,24 +227,42 @@ class ClimatixConfigFlow(ConfigFlow, domain=DOMAIN):
         task = self._discover_task
         if task is None:
             task = self._discover_task = self.hass.async_create_task(self._async_discover())
+            task.add_done_callback(self._on_discover_done)
         if not task.done():
             return self._progress_result()
         return self.async_show_progress_done(next_step_id="discovered")
 
     async def async_step_discovered(self, user_input: dict[str, Any] | None = None) -> ConfigFlowResult:
-        """Claim the sweep's result: create or update the entry, or explain.
+        """Show what the sweep found; write the entry on the user's POST.
 
         Reached through the progress step's done hop. The task records its
         own failure instead of raising — an exception would travel with the
         hop into the flow manager — so a failed sweep lands back on a
         credentials form; a reconfigure flow keeps its own step id there,
         so its resubmission cannot land in the add flow.
+
+        The success path stops at a confirmation form rather than writing
+        the entry right away. The flow manager drops the flow the moment a
+        step returns abort or create-entry, and the frontend polls a
+        progress step through event-driven GETs — one of those GETs lands
+        after the flow is gone and 404s into an "Invalid flow specified"
+        error dialog, even though the entry was written. Keeping the flow
+        alive until the user's own POST — whose response renders the finish
+        — removes the race entirely; the hop's progress event re-renders the
+        dialog onto this form.
         """
         if self._discover_error:
+            self._errors = {"base": self._discover_error}
             return self.async_show_form(
                 step_id="reconfigure" if self.source == SOURCE_RECONFIGURE else "user",
                 data_schema=USER_SCHEMA,
-                errors={"base": self._discover_error},
+                errors=self._errors,
+            )
+        if user_input is None:
+            return self.async_show_form(
+                step_id="discovered",
+                data_schema=vol.Schema({}),
+                description_placeholders={"count": str(len(self._discover_task.result()))},
             )
         descriptors = self._discover_task.result()
         self._stash_descriptors(descriptors)
@@ -268,6 +296,29 @@ class ClimatixConfigFlow(ConfigFlow, domain=DOMAIN):
             LOGGER.exception("Climatix IC discovery failed")
             self._discover_error = "cannot_connect"
             return []
+
+    @callback
+    def _on_discover_done(self, task: asyncio.Task) -> None:
+        """Hand the flow on the moment the sweep finishes.
+
+        The progress refreshes re-enter the flow while the sweep runs, but
+        the last one may fire before the sweep ends; without this hop the
+        dialog would sit on the finished progress step until a stray refresh
+        re-enters the flow — or forever.
+        """
+        self.hass.async_create_task(self._async_hop())
+
+    async def _async_hop(self) -> None:
+        """Re-enter the flow so the progress step hands over to its result."""
+        try:
+            await self.hass.config_entries.flow.async_configure(flow_id=self.flow_id)
+        except UnknownFlow:
+            pass  # the user closed the dialog; the sweep's result is dropped
+
+    def _take_errors(self) -> dict[str, str]:
+        """The sweep's failure, shown once on the credentials form it lands on."""
+        errors, self._errors = self._errors, {}
+        return errors
 
     def _on_progress(self, done: int, total: int) -> None:
         """Note the sweep's position and re-render the dialog, at most every
