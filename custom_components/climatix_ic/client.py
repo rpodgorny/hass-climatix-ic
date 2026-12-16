@@ -28,6 +28,7 @@ import re
 import asyncio
 import struct
 import time
+from collections.abc import Callable
 
 import aiohttp
 import yarl
@@ -300,7 +301,7 @@ class ClimatixClient:
 
     # --- high level --------------------------------------------------------
 
-    async def discover(self) -> list[dict]:
+    async def discover(self, on_progress: Callable[[int, int], None] | None = None) -> list[dict]:
         """Enumerate the plant's overview datapoints as HA entity descriptors.
 
         [{'pid', 'name', 'slug', 'component', 'unit'?, 'temperature'?, 'numeric'?}]
@@ -308,6 +309,11 @@ class ClimatixClient:
         The sample value read for classification is remembered, so the next
         read_values() reuses it instead of fetching every datapoint again —
         without this the first poll reads the whole overview page twice.
+
+        `on_progress(done, total)` tracks the read sweep: once with done=0 when
+        the datapoints are detected, then after every read with how many are
+        done. Setup blocks on this sweep, so the callback is what keeps a large
+        plant from looking like a hang.
         """
         await self._ensure()
         self._discovered_values = {}
@@ -323,8 +329,13 @@ class ClimatixClient:
             rows.append((pid, caption))
         captions = [c for _, c in rows]
         out = []
-        for pid, caption in rows:
+        total = len(rows)
+        if on_progress is not None:
+            on_progress(0, total)
+        for i, (pid, caption) in enumerate(rows, 1):
             value, unit = await self.get_dp(pid)
+            if on_progress is not None:
+                on_progress(i, total)
             self._discovered_values[pid] = value
             desc = describe(caption, value, unit)
             # captions are not unique across the plant; disambiguate the display name with the id

@@ -432,6 +432,16 @@ def test_later_polls_read_everything_fresh():
     assert fetched == [11, 12, 11, 12], "the second poll must re-read from the plant"
 
 
+def test_discover_reports_progress():
+    """Setup blocks on discover()'s read sweep; the progress callback is what
+    makes a large plant observable instead of a silent hang."""
+    fetched = []
+    c = _overview_client([11, 12], fetched)
+    events = []
+    asyncio.run(c.discover(on_progress=lambda done, total: events.append((done, total))))
+    assert events == [(0, 2), (1, 2), (2, 2)]
+
+
 # --- selection (const.py: which datapoints to poll) ------------------------
 
 def _reg(unique_id, config_entry_id, disabled_by):
