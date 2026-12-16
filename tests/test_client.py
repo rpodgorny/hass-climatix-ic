@@ -71,6 +71,41 @@ def test_totp_matches_the_rfc_6238_vectors():
         assert len(got) == 6 and got.isdigit()
 
 
+def test_totp_accepts_lowercase_and_mixed_case_secrets():
+    """Casing is not part of the secret's value (issue #3).
+
+    Climatix's MFA setup screen shows the key in lowercase; base32 is
+    canonically uppercase, and a lowercase paste used to fail decoding —
+    which surfaced as the generic "invalid email, password or TOTP secret".
+    """
+    lowered = _RFC_SECRET.lower()
+    mixed = "".join(c.upper() if i % 2 else c.lower() for i, c in enumerate(_RFC_SECRET))
+    for now, expected in _RFC_VECTORS:
+        assert _totp_at(lowered, now) == expected, f"t={now}: lowercase"
+        assert _totp_at(mixed, now) == expected, f"t={now}: mixed case"
+
+
+def test_totp_accepts_spaced_hyphenated_and_padded_secrets():
+    """Separators and pasted padding are formatting, not part of the value.
+
+    The secret gets copied out of QR tools, emails and the Climatix screen,
+    where it often arrives with spaces, dashes or trailing "=" padding.
+    """
+    spaced = " ".join(_RFC_SECRET[i : i + 4] for i in range(0, len(_RFC_SECRET), 4))
+    hyphenated = "-".join(_RFC_SECRET[i : i + 4] for i in range(0, len(_RFC_SECRET), 4))
+    messy = spaced.lower().replace(" ", "-", 3) + "===="
+    for now, expected in _RFC_VECTORS:
+        assert _totp_at(spaced, now) == expected, f"t={now}: spaced"
+        assert _totp_at(hyphenated, now) == expected, f"t={now}: hyphenated"
+        assert _totp_at(messy, now) == expected, f"t={now}: messy"
+
+    # 13 chars is not a multiple of 8, so decoding needs padding; every
+    # rendering must converge on the same code, padded or not.
+    short = "JBSWY3DPEHPK3"
+    assert _totp_at(short, 59.0) == _totp_at(short + "===", 59.0)
+    assert _totp_at(short, 59.0) == _totp_at(short.lower().replace("P", "p", 1), 59.0)
+
+
 def test_totp_pads_short_codes_to_six_digits():
     """The truncation can produce a value below 100000; it must not be shortened.
 

@@ -12,7 +12,7 @@
         "data_description": {
           "username": "The email address you use to sign in to Climatix IC.",
           "password": "Your Climatix IC account password.",
-          "totp_secret": "The base32 setup key behind your authenticator app's QR code — letters A–Z and digits 2–7, for example JBSWY3DPEHPK3PXP. This is NOT the 6-digit code. See the repository README for how to recover it from an existing QR."
+          "totp_secret": "The base32 setup key behind your authenticator app's QR code — letters A–Z and digits 2–7, for example JBSWY3DPEHPK3PXP. Case, spaces, dashes and trailing = padding don't matter. This is NOT the 6-digit code. See the repository README for how to recover it from an existing QR."
         }
       },
       "plant": {

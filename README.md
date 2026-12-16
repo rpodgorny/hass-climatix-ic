@@ -59,7 +59,9 @@ selected automatically.
 
 Climatix IC enforces two-factor authentication, so the integration needs the *secret*
 that generates the 6-digit codes (it computes the codes itself). The secret is a base32
-string — letters `A–Z` and digits `2–7`, e.g. `JBSWY3DPEHPK3PXP`.
+string — letters `A–Z` and digits `2–7`, e.g. `JBSWY3DPEHPK3PXP`. Case, spaces, dashes and
+trailing `=` padding don't matter — paste it exactly as it's shown; Climatix's MFA screen
+shows it in lowercase.
 
 **Easiest — grab it when you set 2FA up.** On the "scan this QR code" screen there's
 almost always a *"can't scan?"* / *"enter setup key manually"* link. The key it shows

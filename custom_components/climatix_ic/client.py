@@ -75,6 +75,11 @@ _last_totp_counter: int | None = None
 async def totp(secret: str) -> str:
     """Current 6-digit TOTP for a base32 secret.
 
+    Casing, spaces, dashes and pasted "=" padding are formatting, not part of
+    the secret's value: Climatix's MFA screen shows the key in lowercase, and
+    QR tools hand it out grouped or padded. Wrong characters still fail in
+    b32decode and surface as an AuthError.
+
     Never returns a code from a window already used in this process: the server rejects
     a re-used code as a replay, and two logins can happen seconds apart (config flow
     validates, then the coordinator's first refresh logs in again). So wait for the next
@@ -90,7 +95,8 @@ async def totp(secret: str) -> str:
         await asyncio.sleep(30 - time.time() % 30 + 0.5)  # into the next window
         counter = int(time.time() // 30)
     _last_totp_counter = counter
-    key = base64.b32decode(secret)
+    cleaned = re.sub(r"[\s=-]+", "", secret).upper()
+    key = base64.b32decode(cleaned + "=" * (-len(cleaned) % 8))
     h = hmac.new(key, struct.pack(">Q", counter), hashlib.sha1).digest()
     o = h[-1] & 15
     return str((struct.unpack(">I", h[o : o + 4])[0] & 0x7FFFFFFF) % 10**6).zfill(6)
