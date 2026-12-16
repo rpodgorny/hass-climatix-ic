@@ -17,11 +17,14 @@ class ClimatixCoordinator(DataUpdateCoordinator[dict]):
     """Logs in once, discovers datapoints once, then re-reads values every interval."""
 
     def __init__(
-        self, hass: HomeAssistant, client: ClimatixClient, scan_interval: int, entry_id: str
+        self, hass: HomeAssistant, client: ClimatixClient, scan_interval: int, entry_id: str,
+        descriptors: list[dict] | None = None,
     ) -> None:
         super().__init__(hass, LOGGER, name=DOMAIN, update_interval=timedelta(seconds=scan_interval))
         self.client = client
-        self.descriptors: list[dict] | None = None
+        # Descriptors the config flow already read on a fresh setup; None
+        # means the first poll has to discover them.
+        self.descriptors: list[dict] | None = descriptors
         self._entry_id = entry_id
 
     def _progress(self, done: int, total: int) -> None:

@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import asyncio
 from typing import Any
 
 import voluptuous as vol
@@ -13,6 +14,7 @@ from homeassistant.config_entries import (
 )
 from homeassistant.const import CONF_PASSWORD, CONF_USERNAME
 from homeassistant.core import callback
+from homeassistant.data_entry_flow import UnknownFlow
 
 import aiohttp
 from homeassistant.helpers.aiohttp_client import async_create_clientsession
@@ -27,6 +29,10 @@ from .const import (
     LOGGER,
     MIN_SCAN_INTERVAL,
 )
+
+# How often the progress step re-renders while the discovery sweep runs; a
+# few seconds is as often as anyone reads it.
+_PROGRESS_REFRESH_INTERVAL = 3.0
 
 USER_SCHEMA = vol.Schema(
     {
@@ -45,6 +51,20 @@ class ClimatixConfigFlow(ConfigFlow, domain=DOMAIN):
     def __init__(self) -> None:
         self._creds: dict[str, Any] = {}
         self._plants: list[dict] = []
+        # The validated client, kept for the discovery sweep and handed to the
+        # coordinator afterwards, so the plant is logged into exactly once.
+        self._client: ClimatixClient | None = None
+        self._plant: dict | None = None
+        # The discovery sweep, which runs as a task so the dialog can show
+        # progress instead of freezing on the form for minutes.
+        self._discover_task: asyncio.Task | None = None
+        # Sweep position for the progress step's placeholders.
+        self._done = 0
+        self._total: int | None = None
+        self._last_refresh = 0.0
+        # Set once the entry has been claimed, so a duplicate re-entry racing
+        # the task's done callback cannot create a second one.
+        self._entry_created = False
 
     async def async_step_user(self, user_input: dict[str, Any] | None = None) -> ConfigFlowResult:
         errors: dict[str, str] = {}
@@ -71,8 +91,9 @@ class ClimatixConfigFlow(ConfigFlow, domain=DOMAIN):
                 else:
                     self._creds = user_input
                     self._plants = plants
+                    self._client = client
                     if len(plants) == 1:
-                        return await self._create(plants[0])
+                        return await self._start_discover(plants[0])
                     return await self.async_step_plant()
         return self.async_show_form(step_id="user", data_schema=USER_SCHEMA, errors=errors)
 
@@ -106,11 +127,94 @@ class ClimatixConfigFlow(ConfigFlow, domain=DOMAIN):
     async def async_step_plant(self, user_input: dict[str, Any] | None = None) -> ConfigFlowResult:
         if user_input is not None:
             plant = next(p for p in self._plants if p["id"] == user_input[CONF_PLANT_ID])
-            return await self._create(plant)
+            return await self._start_discover(plant)
         schema = vol.Schema(
             {vol.Required(CONF_PLANT_ID): vol.In({p["id"]: p["name"] for p in self._plants})}
         )
         return self.async_show_form(step_id="plant", data_schema=schema)
+
+    async def _start_discover(self, plant: dict) -> ConfigFlowResult:
+        """Check the plant is not configured yet, then read it with progress.
+
+        The unique_id check comes first on purpose: an already-configured
+        plant should abort in a moment, not after a full sweep of reading.
+        """
+        await self.async_set_unique_id(plant["id"])
+        self._abort_if_unique_id_configured()
+        self._plant = plant
+        return await self.async_step_discover()
+
+    async def async_step_discover(self, user_input: dict[str, Any] | None = None) -> ConfigFlowResult:
+        """Read the plant's datapoints, showing progress while it works.
+
+        The sweep is one request per datapoint — minutes on a large plant,
+        far too long to block the form on — so it runs as a task and the
+        dialog shows a progress step. _on_progress re-enters this step,
+        through async_configure, to refresh the counts while the task runs;
+        Home Assistant re-enters it once more when the task finishes, and
+        that re-entry takes the result and creates the entry.
+        """
+        task = self._discover_task
+        if task is None:
+            task = self._discover_task = self.hass.async_create_task(self._async_discover())
+        if not task.done() or self._entry_created:
+            return self._progress_result()
+        # The task is done and this re-entry claims the result. A late refresh
+        # can race the done callback into a second re-entry; _entry_created
+        # turns that one into a no-op instead of a second config entry.
+        try:
+            descriptors = task.result()
+        except Exception:  # noqa: BLE001 - surfaced to the user as a flow error
+            LOGGER.exception("Climatix IC discovery failed")
+            return self.async_show_form(
+                step_id="user", data_schema=USER_SCHEMA, errors={"base": "cannot_connect"}
+            )
+        self._stash_descriptors(descriptors)
+        self._entry_created = True
+        return await self._create(self._plant)
+
+    def _progress_result(self) -> ConfigFlowResult:
+        return self.async_show_progress(
+            step_id="discover",
+            progress_action="reading",
+            progress_task=self._discover_task,
+            description_placeholders={
+                "done": str(self._done),
+                "total": str(self._total) if self._total is not None else "…",
+            },
+        )
+
+    async def _async_discover(self) -> list[dict]:
+        return await self._client.discover(on_progress=self._on_progress)
+
+    def _on_progress(self, done: int, total: int) -> None:
+        """Note the sweep's position and re-render the dialog, at most every
+        few seconds. discover() is async, so this runs on the event loop —
+        no thread hop needed, unlike a scan that runs in an executor."""
+        self._done, self._total = done, total
+        now = self.hass.loop.time()
+        if now - self._last_refresh < _PROGRESS_REFRESH_INTERVAL:
+            return
+        self._last_refresh = now
+        self.hass.async_create_task(self._async_refresh())
+
+    async def _async_refresh(self) -> None:
+        """Re-enter the progress step so the dialog picks up the new counts."""
+        try:
+            await self.hass.config_entries.flow.async_configure(flow_id=self.flow_id)
+        except UnknownFlow:
+            pass  # the user closed the dialog; the task's result is dropped
+
+    def _stash_descriptors(self, descriptors: list[dict]) -> None:
+        """Hand the client and what discovery read to the coordinator.
+
+        Keyed by plant: async_setup_entry pops it, so the entry's first
+        refresh neither logs in nor sweeps the plant again. An entry left
+        behind by a flow that died in between — a duplicate-plant abort — is
+        overwritten by the next attempt for the same plant.
+        """
+        discovered = self.hass.data.setdefault(DOMAIN, {}).setdefault("discovered", {})
+        discovered[self._plant["id"]] = (self._client, descriptors)
 
     async def _create(self, plant: dict) -> ConfigFlowResult:
         await self.async_set_unique_id(plant["id"])

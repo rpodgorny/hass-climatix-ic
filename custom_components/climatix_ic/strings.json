@@ -39,6 +39,9 @@
         }
       }
     },
+    "progress": {
+      "reading": "Reading the plant's datapoints — **{done} of {total}** read. Each datapoint is one request to the Climatix IC service, which is slow by design, so a large plant takes a few minutes. Closing this dialog cancels the setup."
+    },
     "error": {
       "invalid_auth": "Invalid email, password or TOTP secret.",
       "cannot_connect": "Could not reach Climatix IC.",
