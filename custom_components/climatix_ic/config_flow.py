@@ -7,6 +7,7 @@ from typing import Any
 
 import voluptuous as vol
 from homeassistant.config_entries import (
+    SOURCE_RECONFIGURE,
     ConfigEntry,
     ConfigFlow,
     ConfigFlowResult,
@@ -124,6 +125,52 @@ class ClimatixConfigFlow(ConfigFlow, domain=DOMAIN):
                 return self.async_update_reload_and_abort(entry, data_updates=user_input)
         return self.async_show_form(step_id="reauth_confirm", data_schema=USER_SCHEMA, errors=errors)
 
+    async def async_step_reconfigure(self, user_input: dict[str, Any] | None = None) -> ConfigFlowResult:
+        """Re-run plant selection and discovery with the saved credentials.
+
+        Started from the entry's menu (source reconfigure). The saved
+        credentials log in again and the plant list is fetched; if they no
+        longer work, the credentials form is shown, like reauth.
+        """
+        entry = self._get_reconfigure_entry()
+        errors: dict[str, str] = {}
+        # The first call arrives with no input (the dialog just opened);
+        # a non-empty dict is a resubmission of the credentials form.
+        if user_input:
+            creds = {key: user_input[key] for key in (CONF_USERNAME, CONF_PASSWORD, CONF_TOTP_SECRET)}
+        else:
+            creds = {key: entry.data[key] for key in (CONF_USERNAME, CONF_PASSWORD, CONF_TOTP_SECRET)}
+        client = ClimatixClient(
+            creds[CONF_USERNAME],
+            creds[CONF_PASSWORD],
+            creds[CONF_TOTP_SECRET],
+            session=async_create_clientsession(
+                self.hass, cookie_jar=aiohttp.CookieJar(quote_cookie=False)
+            ),
+        )
+        try:
+            await client.login()
+            plants = await client.list_plants()
+        except AuthError:
+            errors["base"] = "invalid_auth"
+        except Exception:  # noqa: BLE001
+            LOGGER.exception("Climatix IC reconfigure failed")
+            errors["base"] = "cannot_connect"
+        else:
+            if not plants:
+                errors["base"] = "no_plants"
+            else:
+                self._client = client
+                self._creds = creds
+                self._plants = plants
+                # Always show the plant step: the user is choosing which
+                # plant this entry points at, and auto-picking the first
+                # could silently switch plants if the account changed.
+                return await self.async_step_plant()
+        return self.async_show_form(
+            step_id="reconfigure", data_schema=USER_SCHEMA, errors=errors
+        )
+
     async def async_step_plant(self, user_input: dict[str, Any] | None = None) -> ConfigFlowResult:
         if user_input is not None:
             plant = next(p for p in self._plants if p["id"] == user_input[CONF_PLANT_ID])
@@ -138,9 +185,16 @@ class ClimatixConfigFlow(ConfigFlow, domain=DOMAIN):
 
         The unique_id check comes first on purpose: an already-configured
         plant should abort in a moment, not after a full sweep of reading.
+        Reconfiguring skips the check for the entry's own plant — the check
+        would find that entry and abort — but still catches a plant another
+        entry already uses.
         """
         await self.async_set_unique_id(plant["id"])
-        self._abort_if_unique_id_configured()
+        if not (
+            self.source == SOURCE_RECONFIGURE
+            and self._get_reconfigure_entry().unique_id == plant["id"]
+        ):
+            self._abort_if_unique_id_configured()
         self._plant = plant
         return await self.async_step_discover()
 
@@ -152,7 +206,8 @@ class ClimatixConfigFlow(ConfigFlow, domain=DOMAIN):
         dialog shows a progress step. _on_progress re-enters this step,
         through async_configure, to refresh the counts while the task runs;
         Home Assistant re-enters it once more when the task finishes, and
-        that re-entry takes the result and creates the entry.
+        that re-entry takes the result and creates the entry — or, on a
+        reconfigure flow, updates the entry being reconfigured.
         """
         task = self._discover_task
         if task is None:
@@ -166,11 +221,24 @@ class ClimatixConfigFlow(ConfigFlow, domain=DOMAIN):
             descriptors = task.result()
         except Exception:  # noqa: BLE001 - surfaced to the user as a flow error
             LOGGER.exception("Climatix IC discovery failed")
+            # A reconfigure flow keeps its own credentials form; sending
+            # its next submit to the user step would start an add flow.
             return self.async_show_form(
-                step_id="user", data_schema=USER_SCHEMA, errors={"base": "cannot_connect"}
+                step_id="reconfigure" if self.source == SOURCE_RECONFIGURE else "user",
+                data_schema=USER_SCHEMA,
+                errors={"base": "cannot_connect"},
             )
         self._stash_descriptors(descriptors)
         self._entry_created = True
+        if self.source == SOURCE_RECONFIGURE:
+            # The reload picks up the stashed client and descriptors, so the
+            # reconfigured entry does not sweep the plant a second time.
+            return self.async_update_reload_and_abort(
+                self._get_reconfigure_entry(),
+                unique_id=self._plant["id"],
+                title=self._plant["name"],
+                data_updates={**self._creds, CONF_PLANT_ID: self._plant["id"]},
+            )
         return await self._create(self._plant)
 
     def _progress_result(self) -> ConfigFlowResult:

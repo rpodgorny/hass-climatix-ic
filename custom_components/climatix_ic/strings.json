@@ -24,6 +24,20 @@
           "plant_id": "The heating plant to add. Only plants your account has access to are listed."
         }
       },
+      "reconfigure": {
+        "title": "Climatix IC",
+        "description": "Re-enter your Climatix IC credentials.",
+        "data": {
+          "username": "Email",
+          "password": "Password",
+          "totp_secret": "TOTP secret (base32)"
+        },
+        "data_description": {
+          "username": "The email address you use to sign in to Climatix IC.",
+          "password": "Your Climatix IC account password.",
+          "totp_secret": "The base32 setup key behind your authenticator app's QR code — letters A–Z and digits 2–7, for example JBSWY3DPEHPK3PXP. Case, spaces, dashes and trailing = padding don't matter. This is NOT the 6-digit code. Re-enter it only if it changed; otherwise paste the same value again."
+        }
+      },
       "reauth_confirm": {
         "title": "Climatix IC",
         "description": "Re-enter your Climatix IC credentials.",
@@ -49,7 +63,8 @@
     },
     "abort": {
       "already_configured": "This plant is already configured.",
-      "reauth_successful": "Re-authentication was successful."
+      "reauth_successful": "Re-authentication was successful.",
+      "reconfigure_successful": "Reconfiguration was successful."
     }
   },
   "options": {
