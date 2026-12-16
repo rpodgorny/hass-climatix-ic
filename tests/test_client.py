@@ -441,7 +441,8 @@ def _reg(unique_id, config_entry_id, disabled_by):
 
 
 def test_datapoint_uid_is_the_shared_format():
-    """entity.py and the coordinator both derive unique_id through this."""
+    """The unique_id format is '<entry_id>_<pid>'; pinned so entity creation
+    and the poll filter (both via datapoint_uid) cannot drift apart."""
     assert const.datapoint_uid("e1", 42) == "e1_42"
     assert const.datapoint_uid("e1", "42") == "e1_42"
 
@@ -465,13 +466,16 @@ def test_disabled_by_any_reason_is_skipped():
 
 
 def test_other_config_entries_are_ignored():
+    """A disabled entity from another config entry must not filter this entry's
+    datapoints — even when its unique_id would collide with one of ours."""
     d = [{"pid": 1}, {"pid": 2}]
-    regs = [_reg("OTHER_1", "OTHER", True), _reg("OTHER_2", "OTHER", True)]
+    regs = [_reg("e1_1", "OTHER", "user")]  # uid matches our pid 1, entry differs
     assert const.active_descriptors(d, "e1", regs) == d
 
 
 def test_datapoint_missing_from_registry_is_kept():
-    """First setup: entities are not registered yet, so nothing is skipped."""
+    """Only explicitly-disabled entities are skipped; a datapoint with no
+    registry entry (new since the last setup) is still polled."""
     d = [{"pid": 1}, {"pid": 2}]
     regs = [_reg("e1_1", "e1", "user")]
     assert const.active_descriptors(d, "e1", regs) == [{"pid": 2}]

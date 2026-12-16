@@ -340,7 +340,7 @@ class ClimatixClient:
         Values the last discover() already read are reused rather than fetched
         again; the cache is consumed here, so every later poll reads fresh.
         """
-        fresh = self._discovered_values
+        cached = self._discovered_values
         self._discovered_values = {}
         for _ in range(2):
             try:
@@ -348,8 +348,8 @@ class ClimatixClient:
                 out = {}
                 for d in descriptors:
                     pid = d["pid"]
-                    if pid in fresh:
-                        out[pid] = fresh[pid]
+                    if pid in cached:
+                        out[pid] = cached[pid]
                     else:
                         out[pid] = (await self.get_dp(pid))[0]
                 return out

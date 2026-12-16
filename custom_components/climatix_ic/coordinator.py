@@ -27,12 +27,22 @@ class ClimatixCoordinator(DataUpdateCoordinator[dict]):
     def _active(self, descriptors: list[dict]) -> list[dict]:
         """Drop datapoints whose entity is disabled, however that happened."""
         registry = er.async_get(self.hass)
-        return active_descriptors(descriptors, self._entry_id, registry.entities.values())
+        # async_entries_for_config_entry uses the registry's per-entry index
+        # instead of walking every entity in the instance; active_descriptors
+        # still re-checks config_entry_id as defence.
+        return active_descriptors(
+            descriptors,
+            self._entry_id,
+            er.async_entries_for_config_entry(registry, self._entry_id),
+        )
 
     async def _async_update_data(self) -> dict:
         try:
             if self.descriptors is None:
                 # discover() authenticates and opens the plant session itself.
+                # It reads every overview datapoint once to classify it (a
+                # sample value is needed), so disabled datapoints are read on
+                # the first poll; the _active() skip applies to later polls.
                 self.descriptors = await self.client.discover()
             return await self.client.read_values(self._active(self.descriptors))
         except AuthError as e:

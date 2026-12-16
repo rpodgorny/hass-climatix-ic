@@ -101,8 +101,12 @@ quirk); `plantItemIds=…` returns empty.
   "Boiler temp setpoint" reading 0.0 vs 28.0 °C; two "Pump speed" 0 vs 98 %;
   "Status heating circuit 1" as both pid 824 and 1046). Entity naming must
   disambiguate — `discover()` already appends `(pid)` for repeated captions.
-- **Absent bus sensors return the literal `"Device fault"`** (with unit
-  attached, e.g. `"Device fault °C"`) — treat as unavailable, never publish.
+- **Absent bus sensors return the literal `"Device fault"`** (with a unit
+  attached, e.g. `"Device fault °C"`). It is not special-cased in `get_dp`:
+  because a unit arrives, `describe()` classifies it numeric and `float()`
+  then fails, so the sensor reports **unknown** — unavailable in effect,
+  which is the outcome you want. (Unit-less it would classify as text and
+  publish the literal.)
 - Categories present in the tree but *not* on the overview page (test plant):
   clock/time; time-switch programs (per-day On/Off windows + "standard
   values" flags); holiday programs (8 periods × first/last day + operating
@@ -136,7 +140,7 @@ quirk); `plantItemIds=…` returns empty.
 | 30 DPs split 15/15 across **two sessions**, concurrent | 18.3 s (~27 % better than 25.1 s) |
 | second login + `_open_remoteweb()` | 5.7 s; first session **survives** (account allows concurrent sessions) |
 | full tree: 373 DPs + 63 menu calls | ~5.4 min (with 0.15 s delays); ~4.5 min pure reads |
-| current 30-DP poll | 21–26 s vs `DEFAULT_SCAN_INTERVAL = 120 s` (`const.py:14`, min 30) |
+| current 30-DP poll | 21–26 s vs `DEFAULT_SCAN_INTERVAL = 120 s` (`const.py`, min 30) |
 
 Extrapolations: full-tree poll every 120 s — impossible. Every 600 s —
 >50 % duty cycle, and it scales linearly with plants. Two sessions do not
@@ -221,15 +225,18 @@ instead of a rotation.
 The read path cannot be improved (per-DP `getDp` **is** the platform
 primitive). The levers are selection and cadence:
 
-- **Fast tier**: the overview page, full sweep every `scan_interval`
-  (30 DPs ≈ 25 s at the 120 s default — comfortable headroom).
+- **Fast tier**: the overview page, sweep of every **enabled** datapoint
+  every `scan_interval` (disabled entities are skipped — 30 DPs ≈ 25 s at
+  the 120 s default, comfortable headroom, and the sweep shrinks as
+  entities are disabled).
 - **Slow tier**: tree datapoints via a **cursor** — N DPs per tick (e.g.
   8/tick ⇒ full cycle of 373 in ~93 min, ~5 % duty cycle, constant load
   regardless of tree size). Mirrors the platform's own idiom; freshness
   is a non-issue for operating hours, versions, fault texts.
-- **Selection** (config/YAML, or `disabled_by_default` entities) for
-  anything that must be fresher than the cursor gives — converges with
-  issue #2's YAML request.
+- **Selection**: skipping disabled entities is now in place (the
+  coordinator filters them via the entity registry each poll). Config/YAML
+  selection for anything that must be fresher than the cursor gives is
+  still open — converges with issue #2's YAML request.
 - Future hook: `getDp`'s `hasEni`/`eniThreshold`/`state` +
   `getEniStatePlant`/`getEniStateMenu` could back an ENI energy-indicator
   feature.
@@ -254,6 +261,8 @@ primitive). The levers are selection and cadence:
 - Politeness: 0.15 s delay between calls in sweeps; the server absorbed
   ~460 requests in 5.4 min without issue.
 - The probe scripts used were throwaway (`/tmp/climatix_probe*.py`,
-  `/tmp/climatix_sweep.py`, which wrote the full 368-DP value snapshot to
-  `/tmp/climatix_sweep_report.md` + `.json`). `/tmp` is wiped on reboot;
-  the snapshot was plant-specific and is intentionally not committed.
+  `/tmp/climatix_sweep.py`, which wrote a value snapshot to
+  `/tmp/climatix_sweep_report.md` + `.json`: the 30 overview-page DPs plus
+  the 368 tree DPs not on that page — 373 tree total, 5 overlap). `/tmp` is
+  wiped on reboot; the snapshot was plant-specific and is intentionally not
+  committed.
