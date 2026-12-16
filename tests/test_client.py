@@ -387,6 +387,51 @@ def test_read_values_recovers_when_the_retry_succeeds():
     assert asyncio.run(c.read_values([{"pid": 7}])) == {7: "42"}
 
 
+def _overview_client(pids, fetched):
+    """A client whose overview page holds ``pids``; every getDp appends to ``fetched``."""
+    page = {
+        "DIE_Dp_Ary": [
+            {"Dp_Obj": {"PlantItemId": p}, "DpTxt_Obj": {"Txt": f"Cap {p}"}} for p in pids
+        ]
+    }
+
+    def ajax(service, **params):
+        if service == "getDiagramPage":
+            return page
+        fetched.append(params["plantItemId"])
+        return {"value": "21.5", "unit": "°C"}
+
+    c = _client_with(ajax)
+
+    async def _entry():
+        return "1"
+
+    c._entry_page_id = _entry
+    return c
+
+
+def test_first_poll_reuses_the_values_discover_already_read():
+    """discover() reads each value once to classify it; the first read_values()
+    must reuse those readings instead of fetching the whole page a second time."""
+    fetched = []
+    c = _overview_client([11, 12], fetched)
+    descs = asyncio.run(c.discover())
+    assert fetched == [11, 12], "discover() should read each overview datapoint once"
+    assert asyncio.run(c.read_values(descs)) == {11: "21.5", 12: "21.5"}
+    assert fetched == [11, 12], "the first poll must not re-read what discover() already read"
+
+
+def test_later_polls_read_everything_fresh():
+    """The discovery cache is consumed by the first read_values(); the next
+    poll must hit the wire again."""
+    fetched = []
+    c = _overview_client([11, 12], fetched)
+    descs = asyncio.run(c.discover())
+    assert asyncio.run(c.read_values(descs)) == {11: "21.5", 12: "21.5"}
+    assert asyncio.run(c.read_values(descs)) == {11: "21.5", 12: "21.5"}
+    assert fetched == [11, 12, 11, 12], "the second poll must re-read from the plant"
+
+
 # --- selection (const.py: which datapoints to poll) ------------------------
 
 def _reg(unique_id, config_entry_id, disabled_by):

@@ -138,6 +138,8 @@ class ClimatixClient:
         # re-login, so it cannot double as the "are we authenticated" flag the
         # way a requests.Session being None used to.
         self._authed = False
+        # Values discover() has already read, awaiting the next read_values().
+        self._discovered_values: dict[int, str | None] = {}
 
     # --- login -------------------------------------------------------------
 
@@ -302,8 +304,13 @@ class ClimatixClient:
         """Enumerate the plant's overview datapoints as HA entity descriptors.
 
         [{'pid', 'name', 'slug', 'component', 'unit'?, 'temperature'?, 'numeric'?}]
+
+        The sample value read for classification is remembered, so the next
+        read_values() reuses it instead of fetching every datapoint again —
+        without this the first poll reads the whole overview page twice.
         """
         await self._ensure()
+        self._discovered_values = {}
         data = await self._ajax("getDiagramPage", plantItemId=await self._entry_page_id())
         rows, seen = [], set()
         for e in data["DIE_Dp_Ary"]:
@@ -318,6 +325,7 @@ class ClimatixClient:
         out = []
         for pid, caption in rows:
             value, unit = await self.get_dp(pid)
+            self._discovered_values[pid] = value
             desc = describe(caption, value, unit)
             # captions are not unique across the plant; disambiguate the display name with the id
             desc["pid"] = pid
@@ -327,11 +335,24 @@ class ClimatixClient:
         return out
 
     async def read_values(self, descriptors: list[dict]) -> dict[int, str | None]:
-        """Read every descriptor's value, re-logging in once on session expiry."""
+        """Read every descriptor's value, re-logging in once on session expiry.
+
+        Values the last discover() already read are reused rather than fetched
+        again; the cache is consumed here, so every later poll reads fresh.
+        """
+        fresh = self._discovered_values
+        self._discovered_values = {}
         for _ in range(2):
             try:
                 await self._ensure()
-                return {d["pid"]: (await self.get_dp(d["pid"]))[0] for d in descriptors}
+                out = {}
+                for d in descriptors:
+                    pid = d["pid"]
+                    if pid in fresh:
+                        out[pid] = fresh[pid]
+                    else:
+                        out[pid] = (await self.get_dp(pid))[0]
+                return out
             except SessionExpired:
                 # Force a clean re-login. The session stays — login() clears its
                 # cookie jar — but the authentication and plant state go.
