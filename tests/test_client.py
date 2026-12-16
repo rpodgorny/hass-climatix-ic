@@ -1,4 +1,4 @@
-"""Offline tests for the Climatix IC client.
+"""Offline tests for the Climatix IC client and its HA-free selection logic.
 
 `client.py` imports no Home Assistant by design, so everything below runs with
 `aiohttp` as the only dependency and never touches the network::
@@ -29,6 +29,13 @@ _spec = importlib.util.spec_from_file_location("cx.client", _PKG / "client.py")
 client = importlib.util.module_from_spec(_spec)
 sys.modules["cx.client"] = client
 _spec.loader.exec_module(client)
+
+# const.py is HA-free as well (stdlib only), so the poll-selection logic that
+# keeps disabled entities from being polled can be exercised here too.
+_spec_const = importlib.util.spec_from_file_location("cx.const", _PKG / "const.py")
+const = importlib.util.module_from_spec(_spec_const)
+sys.modules["cx.const"] = const
+_spec_const.loader.exec_module(const)
 
 
 # --- TOTP -----------------------------------------------------------------
@@ -378,6 +385,57 @@ def test_read_values_recovers_when_the_retry_succeeds():
 
     c = _client_with(ajax)
     assert asyncio.run(c.read_values([{"pid": 7}])) == {7: "42"}
+
+
+# --- selection (const.py: which datapoints to poll) ------------------------
+
+def _reg(unique_id, config_entry_id, disabled_by):
+    return types.SimpleNamespace(
+        unique_id=unique_id, config_entry_id=config_entry_id, disabled_by=disabled_by
+    )
+
+
+def test_datapoint_uid_is_the_shared_format():
+    """entity.py and the coordinator both derive unique_id through this."""
+    assert const.datapoint_uid("e1", 42) == "e1_42"
+    assert const.datapoint_uid("e1", "42") == "e1_42"
+
+
+def test_no_registry_entries_polls_everything():
+    d = [{"pid": 1}, {"pid": 2}]
+    assert const.active_descriptors(d, "e1", []) == d
+
+
+def test_disabled_datapoint_of_this_entry_is_skipped():
+    d = [{"pid": 1}, {"pid": 2}, {"pid": 3}]
+    regs = [_reg("e1_2", "e1", object())]  # any truthy disabled_by counts
+    assert const.active_descriptors(d, "e1", regs) == [{"pid": 1}, {"pid": 3}]
+
+
+def test_disabled_by_any_reason_is_skipped():
+    """user, integration, device, area, config-entry: all truthy, all skipped."""
+    d = [{"pid": 1}, {"pid": 2}]
+    regs = [_reg("e1_1", "e1", "DisabledByUser"), _reg("e1_2", "e1", "DisabledByDevice")]
+    assert const.active_descriptors(d, "e1", regs) == []
+
+
+def test_other_config_entries_are_ignored():
+    d = [{"pid": 1}, {"pid": 2}]
+    regs = [_reg("OTHER_1", "OTHER", True), _reg("OTHER_2", "OTHER", True)]
+    assert const.active_descriptors(d, "e1", regs) == d
+
+
+def test_datapoint_missing_from_registry_is_kept():
+    """First setup: entities are not registered yet, so nothing is skipped."""
+    d = [{"pid": 1}, {"pid": 2}]
+    regs = [_reg("e1_1", "e1", "user")]
+    assert const.active_descriptors(d, "e1", regs) == [{"pid": 2}]
+
+
+def test_enabled_datapoint_with_none_disabled_by_is_kept():
+    d = [{"pid": 1}, {"pid": 2}]
+    regs = [_reg("e1_1", "e1", None), _reg("e1_2", "e1", "user")]
+    assert const.active_descriptors(d, "e1", regs) == [{"pid": 1}]
 
 
 def _main():

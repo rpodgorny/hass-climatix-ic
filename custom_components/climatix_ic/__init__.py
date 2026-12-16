@@ -32,7 +32,7 @@ async def async_setup_entry(hass: HomeAssistant, entry: ClimatixConfigEntry) -> 
         ),
     )
     scan = entry.options.get(CONF_SCAN_INTERVAL, DEFAULT_SCAN_INTERVAL)
-    coordinator = ClimatixCoordinator(hass, client, scan)
+    coordinator = ClimatixCoordinator(hass, client, scan, entry.entry_id)
     await coordinator.async_config_entry_first_refresh()
 
     entry.runtime_data = coordinator

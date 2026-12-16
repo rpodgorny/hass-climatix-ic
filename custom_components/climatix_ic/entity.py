@@ -7,7 +7,7 @@ from homeassistant.helpers.device_registry import DeviceInfo
 from homeassistant.helpers.entity import async_generate_entity_id
 from homeassistant.helpers.update_coordinator import CoordinatorEntity
 
-from .const import CONF_PLANT_ID, DOMAIN, MANUFACTURER
+from .const import CONF_PLANT_ID, DOMAIN, MANUFACTURER, datapoint_uid
 from .coordinator import ClimatixCoordinator
 
 
@@ -24,7 +24,7 @@ class ClimatixEntity(CoordinatorEntity[ClimatixCoordinator]):
         super().__init__(coordinator)
         self._pid = desc["pid"]
         self._attr_name = desc["name"]  # Climatix caption -> friendly name only
-        self._attr_unique_id = f"{entry.entry_id}_{desc['pid']}"
+        self._attr_unique_id = datapoint_uid(entry.entry_id, desc["pid"])
         # The entity_id must NOT start with the (arbitrary, mutable) plant name, or a plant
         # called e.g. "bthome" would collide with another integration. Namespace it with our
         # domain, a short plant discriminator (plants can share a name), and the datapoint id:
