@@ -364,9 +364,7 @@ class ClimatixConfigFlow(ConfigFlow, domain=DOMAIN):
         plant.
         """
         discovered = self.hass.data.setdefault(DOMAIN, {}).setdefault("discovered", {})
-        discovered[self._plant["id"]] = Discovered(
-            self._client, result.descriptors, result.empty, result.failed
-        )
+        discovered[self._plant["id"]] = Discovered(self._client, result)
 
     async def _create(self, plant: dict) -> ConfigFlowResult:
         await self.async_set_unique_id(plant["id"])

@@ -122,6 +122,20 @@ def describe(caption: str, value: str | None, unit: str) -> dict:
     return {"component": "sensor", "numeric": False}  # enum / status text
 
 
+def _descriptor(r: dict, classification: dict) -> dict:
+    """A discovery row's full descriptor: its classification plus identity.
+
+    The sweep emits descriptors from two places — a successful read and a
+    fused-out datapoint — so the identity fields live here once and the two
+    cannot drift apart.
+    """
+    return {
+        **classification,
+        "pid": r["pid"], "name": r["name"], "slug": slugify(r["caption"]),
+        "tier": r["tier"], "node": r["node"], "path": r["path"],
+    }
+
+
 # The OZW672-family activation-key slot. PlantItemIds are per controller family
 # (the object dictionary is standardized), so the id transfers across plants of
 # the same hardware; the caption rule is the plant-independent half.
@@ -167,13 +181,13 @@ class Discovered(NamedTuple):
 
     The client the sweep logged in with travels along, so the entry's first
     refresh reuses that session instead of logging in and sweeping again; the
-    empty and failed sets drive the pre-disable pass and the retry queue.
+    sweep result carries the catalog and the empty/failed sets that drive the
+    pre-disable pass and the retry queue. Composed rather than mirrored, so a
+    field added to SweepResult cannot silently fail to travel.
     """
 
     client: ClimatixClient
-    descriptors: list[dict]
-    empty: set[int]
-    failed: set[int]
+    sweep: SweepResult
 
 
 class ClimatixClient:
@@ -519,12 +533,7 @@ class ClimatixClient:
                 done += 1
                 if on_progress is not None:
                     on_progress(done, total)
-                desc = describe(r["caption"], value, unit)
-                desc.update(
-                    pid=pid, name=r["name"], slug=slugify(r["caption"]),
-                    tier=r["tier"], node=r["node"], path=r["path"],
-                )
-                descriptors.append(desc)
+                descriptors.append(_descriptor(r, describe(r["caption"], value, unit)))
                 if value is None:
                     empty.add(pid)
             elif attempts.get(pid, 0) >= SWEEP_MAX_ATTEMPTS:
@@ -533,12 +542,7 @@ class ClimatixClient:
                 # polling retries (the tree tier's jump queue), never a missing
                 # entity — a network blip must not retire a live datapoint. Its
                 # classification is the unknown-data default: a text sensor.
-                desc = describe(r["caption"], None, "")
-                desc.update(
-                    pid=pid, name=r["name"], slug=slugify(r["caption"]),
-                    tier=r["tier"], node=r["node"], path=r["path"],
-                )
-                descriptors.append(desc)
+                descriptors.append(_descriptor(r, describe(r["caption"], None, "")))
                 done += 1
                 if on_progress is not None:
                     on_progress(done, total)

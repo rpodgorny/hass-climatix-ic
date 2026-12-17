@@ -41,8 +41,8 @@ async def async_setup_entry(hass: HomeAssistant, entry: ClimatixConfigEntry) -> 
     )
     if stashed is not None:
         client = stashed.client
-        descriptors = stashed.descriptors
-        empty, failed = stashed.empty, stashed.failed
+        descriptors = stashed.sweep.descriptors
+        empty, failed = stashed.sweep.empty, stashed.sweep.failed
         catch_up = False
     else:
         client = ClimatixClient(
