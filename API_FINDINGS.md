@@ -76,7 +76,12 @@ the bus address), `"0.5 OZW672.16"` (OZW672 cloud gateway). The suffix is a
 Siemens type designation rather than a bare node address (`OZW672.16` is the
 catalog key for the "Web Server for 16 LPB devices"). The integration's
 device naming reads the bus address and model out of this caption — the model
-is the leading token — see `controller_device_name` in const.py.
+is the leading token — see `controller_device_name` in const.py. These
+captions come from a single test plant, and `LMU54/64` may be a label for a
+Siemens product family rather than a clean model-plus-suffix split. The naming
+code is unaffected either way: it matches the extracted model exactly and
+leaves any model it does not list with its raw caption, so an unrecognised
+controller is never given a wrong name.
 
 ### `getDp(plantItemId)`
 `{service, plantItemId, value, unit, hasEni}` — `value` is a

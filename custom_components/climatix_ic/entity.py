@@ -46,7 +46,10 @@ class ClimatixEntity(CoordinatorEntity[ClimatixCoordinator]):
         if node:
             # One device per top-level tree node — the controller. Its display
             # name is built from the tree's raw caption by controller_device_name
-            # (format and fallback in that docstring).
+            # (format and fallback in that docstring). Re-deriving the name on
+            # every start is deliberate: HA re-applies it, so existing controllers
+            # pick it up on the first restart; the entity set and any user rename
+            # are left untouched.
             self._attr_device_info = DeviceInfo(
                 identifiers={(DOMAIN, controller_device_id(plant_id, node))},
                 name=controller_device_name(node["name"]),
