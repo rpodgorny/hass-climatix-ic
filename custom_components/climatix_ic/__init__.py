@@ -7,7 +7,6 @@ from homeassistant.const import CONF_PASSWORD, CONF_USERNAME, Platform
 from homeassistant.core import HomeAssistant
 
 import aiohttp
-from homeassistant.helpers import device_registry as dr
 from homeassistant.helpers import entity_registry as er
 from homeassistant.helpers.aiohttp_client import async_create_clientsession
 from homeassistant.helpers.entity_registry import RegistryEntryDisabler
@@ -20,7 +19,7 @@ from .const import (
     CONF_TOTP_SECRET,
     DEFAULT_SCAN_INTERVAL,
     DOMAIN,
-    controller_device_id,
+    LOGGER,
     datapoint_uid,
 )
 from .coordinator import ClimatixCoordinator
@@ -32,6 +31,7 @@ type ClimatixConfigEntry = ConfigEntry[ClimatixCoordinator]
 
 async def async_setup_entry(hass: HomeAssistant, entry: ClimatixConfigEntry) -> bool:
     """Set up Climatix IC from a config entry."""
+    registry = er.async_get(hass)
     # A fresh setup or a reconfigure hands over the client and everything the
     # config flow's sweep read (client.sweep). A restart instead loads the
     # catalog persisted with the entry: no tree walk, no classification reads,
@@ -57,9 +57,38 @@ async def async_setup_entry(hass: HomeAssistant, entry: ClimatixConfigEntry) -> 
             ),
         )
         persisted = entry.data.get(CONF_DESCRIPTORS)
-        descriptors = persisted or None
+        if not persisted:
+            # No catalog: this entry's plant was never swept (a pre-0.4 entry,
+            # or a setup that crashed before persisting). Setup never
+            # discovers — reconfigure is the only flow that sweeps and
+            # provisions, so point the user there instead of guessing.
+            LOGGER.error(
+                "No datapoint catalog for plant %s — run Reconfigure to "
+                "discover the plant and create its entities",
+                entry.data[CONF_PLANT_ID],
+            )
+            return False
+        # A restart reads the catalog; it never creates entities. The working
+        # set is the catalog intersected with the registry — a datapoint whose
+        # entity is gone is skipped, never recreated (Decision 16).
+        existing = {
+            e.unique_id
+            for e in er.async_entries_for_config_entry(registry, entry.entry_id)
+            if e.unique_id
+        }
+        descriptors = [
+            d for d in persisted
+            if datapoint_uid(entry.entry_id, d["pid"]) in existing
+        ]
+        missing = len(persisted) - len(descriptors)
+        if missing:
+            LOGGER.warning(
+                "%d catalog datapoints have no entity — Reconfigure to "
+                "provision them",
+                missing,
+            )
         empty = failed = None
-        catch_up = persisted is not None
+        catch_up = True
     scan = entry.options.get(CONF_SCAN_INTERVAL, DEFAULT_SCAN_INTERVAL)
     coordinator = ClimatixCoordinator(
         hass, client, scan, entry.entry_id,
@@ -68,8 +97,7 @@ async def async_setup_entry(hass: HomeAssistant, entry: ClimatixConfigEntry) -> 
     await coordinator.async_config_entry_first_refresh()
 
     entry.runtime_data = coordinator
-    swept = stashed is not None or coordinator.swept
-    first_catalog = not entry.data.get(CONF_DESCRIPTORS)
+    swept = stashed is not None
     if swept:
         # Persist the catalog so the next restart skips the sweep. This runs
         # before the options listener is registered below: async_update_entry
@@ -81,7 +109,6 @@ async def async_setup_entry(hass: HomeAssistant, entry: ClimatixConfigEntry) -> 
         )
     entry.async_on_unload(entry.add_update_listener(_reload_on_options))
 
-    registry = er.async_get(hass)
     # Snapshot before the platforms create anything: the cleanup below must
     # never touch entities that already existed — their registry state is the
     # user's curation, however it got there.
@@ -95,21 +122,11 @@ async def async_setup_entry(hass: HomeAssistant, entry: ClimatixConfigEntry) -> 
     # knows every entity of this entry, and its device.
 
     if swept:
-        # A sweep ran this session (fresh setup, reconfigure, or the upgrade
-        # path's first refresh): apply what it found.
-        _apply_predisable(
-            registry, entry, before,
-            empty if empty is not None else coordinator.sweep_empty,
-        )
+        # A sweep ran this session (fresh setup or reconfigure): apply what it
+        # found. A restart never reaches here — it reads the catalog and
+        # changes nothing.
+        _apply_predisable(registry, entry, before, empty)
         _remove_vanished(registry, entry, before, coordinator.descriptors)
-    if first_catalog:
-        # First setup with a catalog (the upgrade, or a fresh entry): entities
-        # created before controllers existed as devices all sit on the plant
-        # hub, and HA never reassigns an existing registry entry's device, so
-        # move them to their controller here. Idempotent — anything already on
-        # the right device is left alone. The gate was captured before the
-        # catalog was persisted above.
-        _migrate_devices(hass, entry, registry, coordinator.descriptors)
     return True
 
 
@@ -152,34 +169,6 @@ def _remove_vanished(
     for uid, entity_id in before.items():
         if uid not in current:
             registry.async_remove(entity_id)
-
-
-def _migrate_devices(
-    hass: HomeAssistant,
-    entry: ClimatixConfigEntry,
-    registry: er.EntityRegistry,
-    descriptors: list[dict],
-) -> None:
-    """Move existing entities to the device their datapoint belongs to.
-
-    The upgrade's five overview-and-tree datapoints (and any other entity
-    created before its controller existed as a device) sit on the plant hub;
-    HA's registry applies device info only when an entry is created, so the
-    move happens here, on unique-id match.
-    """
-    by_uid = {datapoint_uid(entry.entry_id, d["pid"]): d for d in descriptors}
-    dev_reg = dr.async_get(hass)
-    plant_id = entry.data[CONF_PLANT_ID]
-    for reg in er.async_entries_for_config_entry(registry, entry.entry_id):
-        desc = by_uid.get(reg.unique_id) if reg.unique_id else None
-        node = desc.get("node") if desc else None
-        if not node:
-            continue  # hub datapoints, and anything the catalog does not know
-        device = dev_reg.async_get_device(
-            identifiers={(DOMAIN, controller_device_id(plant_id, node))}
-        )
-        if device and reg.device_id != device.id:
-            registry.async_update_entity(reg.entity_id, device_id=device.id)
 
 
 async def async_unload_entry(hass: HomeAssistant, entry: ClimatixConfigEntry) -> bool:

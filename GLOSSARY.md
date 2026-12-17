@@ -52,3 +52,25 @@ controller, a cloud gateway — owning one branch of the device tree. The
 device tree's top level is the controllers.
 _Avoid_: device (for the physical installation; here "device" names the Home
 Assistant registry object that represents a controller).
+
+**Setup**:
+The user-driven config flow — initial setup or reconfigure — that provisions
+the integration against the plant. The only moment the entity set is allowed
+to change.
+
+**Startup**:
+The automatic loading of an already-existing entry — on Home Assistant start
+or on an entry reload. Feeds values to existing entities; never changes the
+entity set.
+
+**Catalog**:
+The datapoint list a Setup wrote from a sweep — the authority for what the
+integration exposes until the next Setup.
+
+**Resync**:
+Re-deriving the catalog from the plant. Happens only inside a Setup
+(reconfigure), never at Startup.
+
+**Entity set**:
+The entities the integration exposes for a plant. Setup decides it; Startup
+never creates, removes, or moves entities.

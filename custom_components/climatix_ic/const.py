@@ -147,21 +147,20 @@ def dialog_counts(
 def active_descriptors(
     descriptors: list[dict], entry_id: str, registry_entries: Iterable
 ) -> list[dict]:
-    """The descriptors whose entity is not disabled.
+    """The descriptors whose entity exists and is not disabled.
 
     `registry_entries` is any iterable of entity-registry entries exposing
-    `.unique_id`, `.config_entry_id` and `.disabled_by`. A datapoint is skipped
+    `.unique_id`, `.config_entry_id` and `.disabled_by`. A datapoint is polled
     only when its own entity — matched by unique_id and scoped to this config
-    entry — is disabled. `disabled_by` is truthy for user, integration, device,
+    entry — is present in the registry and enabled (Decision 16: no entity, no
+    reads). An entity the user deleted has no registry entry, so its datapoint
+    stops being polled; `disabled_by` is truthy for user, integration, device,
     area and config-entry disabling alike, so anything disabled is skipped
-    regardless of who disabled it; HA would not load such an entity anyway, so
-    polling it would be pure waste.
+    regardless of who disabled it — HA would not load such an entity anyway.
     """
-    disabled = {
+    enabled = {
         r.unique_id
         for r in registry_entries
-        if r.config_entry_id == entry_id and r.disabled_by
+        if r.config_entry_id == entry_id and not r.disabled_by
     }
-    if not disabled:
-        return descriptors
-    return [d for d in descriptors if datapoint_uid(entry_id, d["pid"]) not in disabled]
+    return [d for d in descriptors if datapoint_uid(entry_id, d["pid"]) in enabled]

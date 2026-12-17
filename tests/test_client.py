@@ -775,14 +775,20 @@ def test_datapoint_uid_is_the_shared_format():
     assert const.datapoint_uid("e1", "42") == "e1_42"
 
 
-def test_no_registry_entries_polls_everything():
+def test_no_registry_entries_polls_nothing():
+    """No registry entries means no entities exist — every datapoint is
+    skipped, not polled (Decision 16: no entity, no reads)."""
     d = [{"pid": 1}, {"pid": 2}]
-    assert const.active_descriptors(d, "e1", []) == d
+    assert const.active_descriptors(d, "e1", []) == []
 
 
 def test_disabled_datapoint_of_this_entry_is_skipped():
     d = [{"pid": 1}, {"pid": 2}, {"pid": 3}]
-    regs = [_reg("e1_2", "e1", object())]  # any truthy disabled_by counts
+    regs = [
+        _reg("e1_1", "e1", None),
+        _reg("e1_2", "e1", object()),  # any truthy disabled_by counts
+        _reg("e1_3", "e1", None),
+    ]
     assert const.active_descriptors(d, "e1", regs) == [{"pid": 1}, {"pid": 3}]
 
 
@@ -794,19 +800,21 @@ def test_disabled_by_any_reason_is_skipped():
 
 
 def test_other_config_entries_are_ignored():
-    """A disabled entity from another config entry must not filter this entry's
-    datapoints — even when its unique_id would collide with one of ours."""
-    d = [{"pid": 1}, {"pid": 2}]
-    regs = [_reg("e1_1", "OTHER", "user")]  # uid matches our pid 1, entry differs
+    """A disabled entity from another config entry must not disable ours —
+    even when its unique_id would collide with one of ours."""
+    d = [{"pid": 1}]
+    regs = [_reg("e1_1", "OTHER", "user"), _reg("e1_1", "e1", None)]
     assert const.active_descriptors(d, "e1", regs) == d
 
 
-def test_datapoint_missing_from_registry_is_kept():
-    """Only explicitly-disabled entities are skipped; a datapoint with no
-    registry entry (new since the last setup) is still polled."""
+def test_datapoint_missing_from_registry_is_skipped():
+    """A datapoint whose entity is gone — deleted by the user, or never
+    created because setup did not run — is not polled: no entity, no reads
+    (Decision 16). Only a registry entry that exists and is enabled keeps a
+    datapoint active."""
     d = [{"pid": 1}, {"pid": 2}]
-    regs = [_reg("e1_1", "e1", "user")]
-    assert const.active_descriptors(d, "e1", regs) == [{"pid": 2}]
+    regs = [_reg("e1_1", "e1", None)]  # only pid 1 has an enabled entity
+    assert const.active_descriptors(d, "e1", regs) == [{"pid": 1}]
 
 
 def test_enabled_datapoint_with_none_disabled_by_is_kept():
