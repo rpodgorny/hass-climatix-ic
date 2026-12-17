@@ -295,14 +295,22 @@ class ClimatixConfigFlow(ConfigFlow, domain=DOMAIN):
         return await self._create(self._plant)
 
     def _progress_result(self) -> ConfigFlowResult:
+        # Two phases. Before the device tree is read there is no total yet,
+        # and a "0 of …" counter reads like a stall — say what the sweep is doing
+        # and warn that listing can take a while. Once the total is known the
+        # counter carries the whole message; the slowness is visible, so the
+        # warning is dropped with it.
+        if self._total is None:
+            return self.async_show_progress(
+                step_id="discover",
+                progress_action="listing",
+                progress_task=self._discover_task,
+            )
         return self.async_show_progress(
             step_id="discover",
             progress_action="reading",
             progress_task=self._discover_task,
-            description_placeholders={
-                "done": str(self._done),
-                "total": str(self._total) if self._total is not None else "…",
-            },
+            description_placeholders={"done": str(self._done), "total": str(self._total)},
         )
 
     async def _async_discover(self) -> SweepResult | None:
