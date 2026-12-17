@@ -68,6 +68,16 @@ sends is **irrelevant** — leaf nodes return their DPs regardless. Separator
 entries carry `PlantItemId: "0"` and no caption — skip them. The tree is
 walked from node `"1"` ("Home"), recursing `Menues[].PlantItemId`.
 
+The top-level menus under `"1"` are the **controllers** — one per physical
+unit — and their `Txt` is a caption of the form "<bus address> <model>
+<suffix>": `"0.1 RVS63.283/109"` (RVS63 cascade controller), `"0.3 LMU54/64"`
+and `"0.4 LMU54/64"` (the two LMU54 boiler controllers, told apart only by
+the bus address), `"0.5 OZW672.16"` (OZW672 cloud gateway). The suffix is a
+Siemens type designation rather than a bare node address (`OZW672.16` is the
+catalog key for the "Web Server for 16 LPB devices"). The integration's
+device naming reads the bus address and model out of this caption — the model
+is the leading token — see `controller_device_name` in const.py.
+
 ### `getDp(plantItemId)`
 `{service, plantItemId, value, unit, hasEni}` — `value` is a
 right-aligned whitespace-padded string (`"        5.6"`, client strips it).
