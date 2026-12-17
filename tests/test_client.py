@@ -312,7 +312,7 @@ def test_no_reading_sentinels_become_none():
     which for a numeric sensor is an unparseable state rather than "unknown".
     """
     for blank in ("----", "---", "", "  "):
-        c = _client_with(lambda service, **kw: {"value": blank, "unit": ""})
+        c = _client_with(lambda service, _blank=blank, **kw: {"value": _blank, "unit": ""})
         assert asyncio.run(c.get_dp(1)) == (None, ""), blank
     c = _client_with(lambda service, **kw: {"value": " 21.5 ", "unit": "°C"})
     assert asyncio.run(c.get_dp(1)) == ("21.5", "°C")

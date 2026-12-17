@@ -5,6 +5,7 @@ from __future__ import annotations
 import asyncio
 from typing import Any
 
+import aiohttp
 import voluptuous as vol
 from homeassistant.config_entries import (
     SOURCE_RECONFIGURE,
@@ -16,8 +17,6 @@ from homeassistant.config_entries import (
 from homeassistant.const import CONF_PASSWORD, CONF_USERNAME
 from homeassistant.core import callback
 from homeassistant.data_entry_flow import UnknownFlow
-
-import aiohttp
 from homeassistant.helpers.aiohttp_client import async_create_clientsession
 
 from .client import AuthError, ClimatixClient, Discovered, SweepResult

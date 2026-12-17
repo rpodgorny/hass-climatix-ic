@@ -21,12 +21,12 @@ blocking version worked. `session_for` below builds a correct session.
 
 from __future__ import annotations
 
+import asyncio
 import base64
 import hashlib
 import hmac
 import json
 import re
-import asyncio
 import struct
 import time
 from collections.abc import Callable
@@ -235,7 +235,7 @@ class ClimatixClient:
 
     @staticmethod
     def _settings(html: str):
-        m = re.search(r"var SETTINGS = (\{.*?\});", html, re.S)
+        m = re.search(r"var SETTINGS = (\{.*?\});", html, re.DOTALL)
         return json.loads(m.group(1)) if m else None
 
     async def _selfasserted(self, st, body):
