@@ -705,6 +705,24 @@ def test_names_are_scoped_per_device():
     assert [r["name"] for r in rows] == ["Temp", "Temp"]
 
 
+def test_controller_device_name_is_model_role_bus():
+    """The four measured controller captions become "<model> <role> (<bus>)".
+    The bus address stays in parentheses so the two LMU54 boiler controllers —
+    which differ only by it — remain distinct."""
+    assert const.controller_device_name("0.1 RVS63.283/109") == "RVS63 Cascade Controller (0.1)"
+    assert const.controller_device_name("0.3 LMU54/64") == "LMU54 Boiler Controller (0.3)"
+    assert const.controller_device_name("0.4 LMU54/64") == "LMU54 Boiler Controller (0.4)"
+    assert const.controller_device_name("0.5 OZW672.16") == "OZW672 Cloud Gateway (0.5)"
+
+
+def test_controller_device_name_falls_back_to_the_raw_caption():
+    """A model outside the lookup, or a caption that does not parse, keeps the
+    raw caption — the display name is never invented."""
+    assert const.controller_device_name("0.9 XYZ99/12") == "0.9 XYZ99/12"
+    assert const.controller_device_name("Some Controller") == "Some Controller"
+    assert const.controller_device_name("") == ""
+
+
 # --- polling (const.py: what one poll reads) ---------------------------------
 
 def _desc(pid, tier):

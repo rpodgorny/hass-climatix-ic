@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import logging
+import re
 from collections import Counter
 from collections.abc import Iterable
 
@@ -47,6 +48,40 @@ def controller_device_id(plant_id: str, node: dict) -> str:
     same device up by it. Keep both sides in sync through this.
     """
     return f"{plant_id}_{node['pid']}"
+
+
+# Climatix controller models and their role, for descriptive device names. The
+# device tree carries only a raw caption per controller: a bus address, then the
+# model and a suffix (e.g. "0.1 RVS63.283/109"). The table maps each model to
+# its role for the models measured on the test plant; one not listed keeps its
+# raw caption. Extend it as other installations confirm more roles.
+CONTROLLER_ROLES = {
+    "RVS63": "Cascade Controller",
+    "LMU54": "Boiler Controller",
+    "OZW672": "Cloud Gateway",
+}
+
+_CONTROLLER_CAPTION = re.compile(r"^(\d+\.\d+)\s+([^./\s]+)")
+
+
+def controller_device_name(caption: str) -> str:
+    """A descriptive device name for a controller, built from its tree caption.
+
+    The caption is a bus address, then the model and a suffix (e.g. "0.1
+    RVS63.283/109" gives bus "0.1", model "RVS63"). A model in CONTROLLER_ROLES
+    is named "<model> <role> (<bus>)", e.g. "RVS63 Cascade Controller (0.1)";
+    the bus address is kept so the two boiler controllers can still be told
+    apart. A caption that does not parse, or a model outside the table, falls
+    back to the raw caption.
+    """
+    m = _CONTROLLER_CAPTION.match(caption)
+    if m is None:
+        return caption
+    bus, model = m.group(1), m.group(2)
+    role = CONTROLLER_ROLES.get(model)
+    if role is None:
+        return caption
+    return f"{model} {role} ({bus})"
 
 
 def _leaf(path: str | None) -> str | None:

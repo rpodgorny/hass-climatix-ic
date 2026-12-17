@@ -12,6 +12,7 @@ from .const import (
     DOMAIN,
     MANUFACTURER,
     controller_device_id,
+    controller_device_name,
     datapoint_uid,
 )
 from .coordinator import ClimatixCoordinator
@@ -43,12 +44,12 @@ class ClimatixEntity(CoordinatorEntity[ClimatixCoordinator]):
         self.entity_id = async_generate_entity_id(f"{platform}.{{}}", object_id, hass=coordinator.hass)
         node = desc.get("node")
         if node:
-            # One device per top-level tree node — the controller — named with
-            # the tree's own caption, bus address included, so the two boiler
-            # controllers can be told apart.
+            # One device per top-level tree node — the controller. Its display
+            # name is built from the tree's raw caption by controller_device_name
+            # (format and fallback in that docstring).
             self._attr_device_info = DeviceInfo(
                 identifiers={(DOMAIN, controller_device_id(plant_id, node))},
-                name=node["name"],
+                name=controller_device_name(node["name"]),
                 manufacturer=MANUFACTURER,
                 model="Climatix IC",
             )
