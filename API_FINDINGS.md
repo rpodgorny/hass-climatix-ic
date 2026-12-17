@@ -237,9 +237,20 @@ primitive). The levers are selection and cadence:
   coordinator filters them via the entity registry each poll). Config/YAML
   selection for anything that must be fresher than the cursor gives is
   still open — converges with issue #2's YAML request.
+- Open check (implementation): `getMenuAndDataPointList` also returns
+  `TxtForSelector` per datapoint — it may disambiguate degenerate captions
+  (one leaf carrying 16 DPs all captioned "Time switch 14") better than pid
+  suffixes; compare before finalising entity names.
 - Future hook: `getDp`'s `hasEni`/`eniThreshold`/`state` +
   `getEniStatePlant`/`getEniStateMenu` could back an ENI energy-indicator
   feature.
+- Future (radek, Dec 2026): adaptive per-datapoint cadence — remember when each
+  datapoint last changed and read static ones less and less (exponential
+  backoff, or change-driven). The two-tier poll must therefore compute its
+  read set per poll and keep cadence a per-datapoint property, so this layers
+  on by replacing cursor position with per-datapoint next-due. Its manual twin
+  — a per-entity interval or tier override — is what radek wants to reach for
+  later; keep the seam open for it.
 - Cheap-summary precedent: the web app's 20 s single-call pollers
   (`getWebserverState`, `getEniStatePlant`) show that alarm/energy *badges*
   cost ~1 request per cycle each — worth mirroring as low-cost sensor
