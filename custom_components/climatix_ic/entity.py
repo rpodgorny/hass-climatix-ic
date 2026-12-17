@@ -5,6 +5,7 @@ from __future__ import annotations
 from homeassistant.config_entries import ConfigEntry
 from homeassistant.helpers.device_registry import DeviceInfo
 from homeassistant.helpers.entity import async_generate_entity_id
+from homeassistant.helpers.typing import Undefined
 from homeassistant.helpers.update_coordinator import CoordinatorEntity
 
 from .const import (
@@ -46,22 +47,24 @@ class ClimatixEntity(CoordinatorEntity[ClimatixCoordinator]):
         if node:
             # One device per top-level tree node — the controller. Its display
             # name is built from the tree's raw caption by controller_device_name
-            # (format and fallback in that docstring). Re-deriving the name on
-            # every start is deliberate: HA re-applies it, so existing controllers
-            # pick it up on the first restart; the entity set and any user rename
-            # are left untouched.
+            # (format and fallback in that docstring). It is asserted only when
+            # this setup is a provisioning sweep; on a restart the name stays
+            # Undefined, so the device-registry re-resolution HA runs on every
+            # entity add is a no-op: the controller and any user rename are left
+            # untouched (Decision 16: Startup only reads the registry).
             self._attr_device_info = DeviceInfo(
                 identifiers={(DOMAIN, controller_device_id(plant_id, node))},
-                name=controller_device_name(node["name"]),
+                name=controller_device_name(node["name"]) if coordinator.swept else Undefined,
                 manufacturer=MANUFACTURER,
                 model="Climatix IC",
             )
         else:
             # Overview-only datapoints stay on the plant hub, which keeps its
-            # historical identity.
+            # historical identity. Its name is asserted on a sweep like the
+            # controller names; a restart leaves it alone.
             self._attr_device_info = DeviceInfo(
                 identifiers={(DOMAIN, plant_id)},
-                name=entry.title,
+                name=entry.title if coordinator.swept else Undefined,
                 manufacturer=MANUFACTURER,
                 model="Climatix IC",
             )

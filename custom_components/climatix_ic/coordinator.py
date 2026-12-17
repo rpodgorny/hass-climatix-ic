@@ -43,6 +43,12 @@ class ClimatixCoordinator(DataUpdateCoordinator[dict]):
         self._retry_pids: list[int] = [p for p in (retry or []) if p in tree_pids]
         # One-time whole-tree read after a restart on a persisted catalog.
         self._catch_up = catch_up
+        # The stable inverse of _catch_up, captured once at construction: True
+        # when this setup is a provisioning sweep (fresh config or reconfigure),
+        # False on a restart. Entities read it to decide whether to assert their
+        # device display names — only a sweep may name a device, so a restart
+        # passes Undefined and leaves the registry untouched (Decision 16).
+        self.swept = not catch_up
         self._cursor = 0
         self._polls = 0
         self._entry_id = entry_id
