@@ -20,7 +20,7 @@ from homeassistant.data_entry_flow import UnknownFlow
 import aiohttp
 from homeassistant.helpers.aiohttp_client import async_create_clientsession
 
-from .client import AuthError, ClimatixClient
+from .client import AuthError, ClimatixClient, SweepResult
 from .const import (
     CONF_PLANT_ID,
     CONF_SCAN_INTERVAL,
@@ -29,6 +29,7 @@ from .const import (
     DOMAIN,
     LOGGER,
     MIN_SCAN_INTERVAL,
+    dialog_counts,
 )
 
 # How often the progress step re-renders while the discovery sweep runs; a
@@ -250,6 +251,10 @@ class ClimatixConfigFlow(ConfigFlow, domain=DOMAIN):
         alive until the user's own POST — whose response renders the finish
         — removes the race entirely; the hop's progress event re-renders the
         dialog onto this form.
+
+        The form states what the sweep found — found = enabled + pre-disabled,
+        with failed called out as a subset of enabled that polling will retry —
+        so the numbers add up before the user commits.
         """
         if self._discover_error:
             self._errors = {"base": self._discover_error}
@@ -258,14 +263,22 @@ class ClimatixConfigFlow(ConfigFlow, domain=DOMAIN):
                 data_schema=USER_SCHEMA,
                 errors=self._errors,
             )
+        result = self._discover_task.result()
         if user_input is None:
+            found, enabled, predisabled, failed = dialog_counts(
+                result.descriptors, result.empty, result.failed
+            )
             return self.async_show_form(
                 step_id="discovered",
                 data_schema=vol.Schema({}),
-                description_placeholders={"count": str(len(self._discover_task.result()))},
+                description_placeholders={
+                    "count": str(found),
+                    "enabled": str(enabled),
+                    "predisabled": str(predisabled),
+                    "failed": str(failed),
+                },
             )
-        descriptors = self._discover_task.result()
-        self._stash_descriptors(descriptors)
+        self._stash_descriptors(result)
         if self.source == SOURCE_RECONFIGURE:
             # The reload picks up the stashed client and descriptors, so the
             # reconfigured entry does not sweep the plant a second time.
@@ -288,14 +301,14 @@ class ClimatixConfigFlow(ConfigFlow, domain=DOMAIN):
             },
         )
 
-    async def _async_discover(self) -> list[dict]:
+    async def _async_discover(self) -> SweepResult | None:
         """Run the sweep, recording any failure for the terminal step."""
         try:
-            return await self._client.discover(on_progress=self._on_progress)
+            return await self._client.sweep(on_progress=self._on_progress)
         except Exception:  # noqa: BLE001 - surfaced to the user as a flow error
             LOGGER.exception("Climatix IC discovery failed")
             self._discover_error = "cannot_connect"
-            return []
+            return None
 
     @callback
     def _on_discover_done(self, task: asyncio.Task) -> None:
@@ -340,16 +353,20 @@ class ClimatixConfigFlow(ConfigFlow, domain=DOMAIN):
         except UnknownFlow:
             pass  # the user closed the dialog; the task's result is dropped
 
-    def _stash_descriptors(self, descriptors: list[dict]) -> None:
-        """Hand the client and what discovery read to the coordinator.
+    def _stash_descriptors(self, result: SweepResult) -> None:
+        """Hand the client and the sweep's findings to the entry setup.
 
         Keyed by plant: async_setup_entry pops it, so the entry's first
-        refresh neither logs in nor sweeps the plant again. An entry left
-        behind by a flow that died in between — a duplicate-plant abort — is
-        overwritten by the next attempt for the same plant.
+        refresh neither logs in nor sweeps the plant again, and the sweep's
+        empty and failed sets travel with it for the pre-disable pass and the
+        retry queue. An entry left behind by a flow that died in between — a
+        duplicate-plant abort — is overwritten by the next attempt for the same
+        plant.
         """
         discovered = self.hass.data.setdefault(DOMAIN, {}).setdefault("discovered", {})
-        discovered[self._plant["id"]] = (self._client, descriptors)
+        discovered[self._plant["id"]] = (
+            self._client, result.descriptors, result.empty, result.failed,
+        )
 
     async def _create(self, plant: dict) -> ConfigFlowResult:
         await self.async_set_unique_id(plant["id"])

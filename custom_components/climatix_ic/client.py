@@ -1,7 +1,8 @@
 """Headless Climatix IC client (async).
 
 No browser: Azure B2C login + TOTP over aiohttp, then reads datapoints from the
-RemoteWeb `getDp` JSON endpoint. Nothing here imports Home Assistant, so it can be
+RemoteWeb `getDp` JSON endpoint and enumerates the plant's device tree via
+`getMenuAndDataPointList`. Nothing here imports Home Assistant, so it can be
 unit-tested and reused standalone.
 
 The session is passed in and must be a *dedicated* one — the whole login is
@@ -29,9 +30,12 @@ import asyncio
 import struct
 import time
 from collections.abc import Callable
+from dataclasses import dataclass, field
 
 import aiohttp
 import yarl
+
+from .const import assign_names
 
 WWW = "https://www.climatixic.com"
 B2C = "https://login.climatixic.com"
@@ -115,6 +119,46 @@ def describe(caption: str, value: str | None, unit: str) -> dict:
     if value in ("On", "Off"):
         return {"component": "binary_sensor"}
     return {"component": "sensor", "numeric": False}  # enum / status text
+
+
+# The OZW672-family activation-key slot. PlantItemIds are per controller family
+# (the object dictionary is standardized), so the id transfers across plants of
+# the same hardware; the caption rule is the plant-independent half.
+SECRET_PID = 457
+SECRET_CAPTION = "activation key"
+
+# A failed sweep read is re-queued to the back at most this many times.
+SWEEP_MAX_ATTEMPTS = 3
+
+
+def is_secret(caption: str, pid: int) -> bool:
+    """Whether a datapoint is a license secret that must never be read.
+
+    Excluded before any read, so it can reach no value, state, history or
+    diagnostics. Documented gap: a non-English plant's caption will not match
+    the English blocklist; the id rule still catches the OZW672 family.
+    """
+    return SECRET_CAPTION in caption.lower() or pid == SECRET_PID
+
+
+def _pid(raw) -> int:
+    """PlantItemId as an int; the frames always carry a number."""
+    return int(raw)
+
+
+@dataclass
+class SweepResult:
+    """What one discovery sweep produced.
+
+    empty: datapoints that read successfully but carry no value — the
+    pre-disable candidates. failed: datapoints whose read never succeeded
+    (fuse blown) — never pre-disabled; polling retries them. The two sets are
+    disjoint: a datapoint is either read or failed.
+    """
+
+    descriptors: list[dict]
+    empty: set[int] = field(default_factory=set)
+    failed: set[int] = field(default_factory=set)
 
 
 class ClimatixClient:
@@ -301,55 +345,178 @@ class ClimatixClient:
 
     # --- high level --------------------------------------------------------
 
-    async def discover(self, on_progress: Callable[[int, int], None] | None = None) -> list[dict]:
-        """Enumerate the plant's overview datapoints as HA entity descriptors.
-
-        [{'pid', 'name', 'slug', 'component', 'unit'?, 'temperature'?, 'numeric'?}]
-
-        The sample value read for classification is remembered, so the next
-        read_values() reuses it instead of fetching every datapoint again —
-        without this the first poll reads the whole overview page twice.
-
-        `on_progress(done, total)` tracks the read sweep: once with done=0 when
-        the datapoints are detected, then after every read with how many are
-        done. Setup blocks on this sweep, so the callback is what keeps a large
-        plant from looking like a hang.
-        """
-        await self._ensure()
-        self._discovered_values = {}
+    async def _page_rows(self) -> list[dict]:
+        """The overview page's datapoints: deduplicated, secrets dropped."""
         data = await self._ajax("getDiagramPage", plantItemId=await self._entry_page_id())
         rows, seen = [], set()
         for e in data["DIE_Dp_Ary"]:
             dp = e["Dp_Obj"]
-            pid = dp["PlantItemId"]
-            if pid in seen:
+            pid = _pid(dp["PlantItemId"])
+            caption = (e.get("DpTxt_Obj", {}).get("Txt") or e.get("DpTxt_Obj", {}).get("TxtShort") or f"dp{pid}").strip()
+            if pid in seen or is_secret(caption, pid):
                 continue
             seen.add(pid)
-            caption = (e.get("DpTxt_Obj", {}).get("Txt") or e.get("DpTxt_Obj", {}).get("TxtShort") or f"dp{pid}").strip()
-            rows.append((pid, caption))
-        captions = [c for _, c in rows]
-        out = []
-        total = len(rows)
+            rows.append({"pid": pid, "caption": caption, "path": None, "selector": None, "node": None})
+        return rows
+
+    async def _menu(self, node: int) -> dict:
+        """One device-tree menu, re-logging in once on session expiry.
+
+        Any other failure propagates: a failed tree walk fails the whole sweep,
+        because nothing can be enumerated without it and a partial plant is
+        worse than a clear error.
+        """
+        for attempt in range(2):
+            try:
+                return await self._ajax("getMenuAndDataPointList", plantItemId=node, view="diagram")
+            except SessionExpired:
+                if attempt:
+                    raise ClimatixError(f"device tree walk failed at node {node}") from None
+                self._authed = False
+                self.base = self.sid = None
+                await self._ensure()  # re-login and reopen the plant session
+
+    async def _tree_rows(self) -> list[dict]:
+        """Every datapoint in the device tree, with its path and controller.
+
+        Walks the menus from the home node, skipping separator entries (pid 0,
+        no caption) and blocklisted datapoints; a datapoint seen twice is kept
+        at its first sighting.
+        """
+        rows, seen, visited = [], set(), set()
+
+        async def walk(node: int, path: str, node_info: dict | None) -> None:
+            if node in visited:
+                return
+            visited.add(node)
+            d = await self._menu(node)
+            for e in d.get("DataPoints") or []:
+                if not isinstance(e, dict):
+                    continue
+                raw = e.get("PlantItemId")
+                if raw in (None, "", 0, "0"):
+                    continue  # separator entry
+                pid = _pid(raw)
+                caption = str(e.get("Txt") or e.get("TxtShort") or "").strip()
+                if pid in seen or is_secret(caption, pid):
+                    continue
+                seen.add(pid)
+                rows.append({
+                    "pid": pid,
+                    "caption": caption or f"dp{pid}",
+                    "path": path,
+                    "selector": str(e.get("TxtForSelector") or "").strip() or None,
+                    "node": node_info,
+                })
+            for m in d.get("Menues") or []:
+                if isinstance(m, dict) and m.get("PlantItemId"):
+                    cap = str(m.get("Txt") or "?").strip()
+                    info = {"pid": _pid(m["PlantItemId"]), "name": cap}
+                    await walk(info["pid"], f"{path} > {cap}", info)
+
+        await walk(1, "Home", None)
+        return rows
+
+    async def sweep(self, on_progress: Callable[[int, int], None] | None = None) -> SweepResult:
+        """Enumerate the whole plant and read every datapoint once.
+
+        The device tree and the overview page are unioned, deduplicated by
+        datapoint id: a datapoint on both keeps its tree context (controller,
+        path) but gets the overview tier, because it is on the overview page.
+        Blocklisted datapoints are dropped before any read.
+
+        The sample value read for classification is remembered, so the first
+        read_values() reuses it instead of fetching everything again. Failed
+        reads are re-queued to the back of the queue, at most
+        SWEEP_MAX_ATTEMPTS per datapoint; session expiry is recovered by
+        re-login and does not consume an attempt (a failed re-login does).
+        Datapoints still failing after the fuse land in `failed` — never in
+        `empty`, so a network blip cannot retire a live datapoint.
+
+        `on_progress(done, total)` tracks resolved datapoints (read or fused
+        out): once with done=0 when enumeration finishes, then after every
+        resolution. Setup blocks on this sweep, so the callback is what keeps
+        a large plant from looking like a hang.
+        """
+        await self._ensure()
+        self._discovered_values = {}
+        page = await self._page_rows()
+        tree = await self._tree_rows()
+
+        tree_by_pid = {r["pid"]: r for r in tree}
+        rows = [{**(tree_by_pid.get(r["pid"]) or r), "tier": "overview"} for r in page]
+        in_rows = {r["pid"] for r in rows}
+        rows += [{**r, "tier": "tree"} for r in tree if r["pid"] not in in_rows]
+        assign_names(rows)
+
+        # Overview first: the fast tier's values land before the slow tier's.
+        queue = [r for r in rows if r["tier"] == "overview"]
+        queue += [r for r in rows if r["tier"] == "tree"]
+
+        descriptors: list[dict] = []
+        empty: set[int] = set()
+        failed: set[int] = set()
+        attempts: dict[int, int] = {}
+        total, done = len(queue), 0
         if on_progress is not None:
             on_progress(0, total)
-        for i, (pid, caption) in enumerate(rows, 1):
-            value, unit = await self.get_dp(pid)
-            if on_progress is not None:
-                on_progress(i, total)
-            self._discovered_values[pid] = value
-            desc = describe(caption, value, unit)
-            # captions are not unique across the plant; disambiguate the display name with the id
-            desc["pid"] = pid
-            desc["name"] = f"{caption} ({pid})" if captions.count(caption) > 1 else caption
-            desc["slug"] = slugify(caption)  # entity_id uses this + pid, never the plant name
-            out.append(desc)
-        return out
+        while queue:
+            r = queue.pop(0)
+            pid = r["pid"]
+            value, unit, ok = None, "", False
+            recoveries = 0
+            while not ok:
+                try:
+                    value, unit = await self.get_dp(pid)
+                    ok = True
+                except SessionExpired:
+                    # Re-login recovers the session without spending an
+                    # attempt; a datapoint that keeps expiring is counted as
+                    # failing rather than looped on forever.
+                    recoveries += 1
+                    if recoveries > 2:
+                        attempts[pid] = attempts.get(pid, 0) + 1
+                        break
+                    self._authed = False
+                    self.base = self.sid = None
+                    try:
+                        await self._ensure()
+                    except Exception:
+                        attempts[pid] = attempts.get(pid, 0) + 1
+                        break
+                except Exception:
+                    attempts[pid] = attempts.get(pid, 0) + 1
+                    break
+            if ok:
+                self._discovered_values[pid] = value
+                done += 1
+                if on_progress is not None:
+                    on_progress(done, total)
+                desc = describe(r["caption"], value, unit)
+                desc.update(
+                    pid=pid, name=r["name"], slug=slugify(r["caption"]),
+                    tier=r["tier"], node=r["node"], path=r["path"],
+                )
+                descriptors.append(desc)
+                if value is None:
+                    empty.add(pid)
+            elif attempts.get(pid, 0) >= SWEEP_MAX_ATTEMPTS:
+                failed.add(pid)
+                done += 1
+                if on_progress is not None:
+                    on_progress(done, total)
+            else:
+                queue.append(r)  # re-queue to the back; the fuse is per pid
+        return SweepResult(descriptors, empty, failed)
 
     async def read_values(self, descriptors: list[dict]) -> dict[int, str | None]:
         """Read every descriptor's value, re-logging in once on session expiry.
 
-        Values the last discover() already read are reused rather than fetched
+        Values the last sweep() already read are reused rather than fetched
         again; the cache is consumed here, so every later poll reads fresh.
+        A datapoint whose read fails for a reason other than session expiry is
+        left out of the result: the coordinator merges into its data, so the
+        entity keeps its last known value — stale beats unknown.
         """
         cached = self._discovered_values
         self._discovered_values = {}
@@ -362,7 +529,12 @@ class ClimatixClient:
                     if pid in cached:
                         out[pid] = cached[pid]
                     else:
-                        out[pid] = (await self.get_dp(pid))[0]
+                        try:
+                            out[pid] = (await self.get_dp(pid))[0]
+                        except SessionExpired:
+                            raise
+                        except Exception:
+                            continue  # per-datapoint tolerance; see docstring
                 return out
             except SessionExpired:
                 # Force a clean re-login. The session stays — login() clears its

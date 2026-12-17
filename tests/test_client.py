@@ -25,17 +25,17 @@ _pkg = types.ModuleType("cx")
 _pkg.__path__ = [str(_PKG)]  # type: ignore[attr-defined]
 sys.modules["cx"] = _pkg
 
-_spec = importlib.util.spec_from_file_location("cx.client", _PKG / "client.py")
-client = importlib.util.module_from_spec(_spec)
-sys.modules["cx.client"] = client
-_spec.loader.exec_module(client)
-
-# const.py is HA-free as well (stdlib only), so the poll-selection logic that
-# keeps disabled entities from being polled can be exercised here too.
+# const.py is HA-free as well (stdlib only), and client.py imports its pure
+# helpers from it — load it first so both names share one module instance.
 _spec_const = importlib.util.spec_from_file_location("cx.const", _PKG / "const.py")
 const = importlib.util.module_from_spec(_spec_const)
 sys.modules["cx.const"] = const
 _spec_const.loader.exec_module(const)
+
+_spec = importlib.util.spec_from_file_location("cx.client", _PKG / "client.py")
+client = importlib.util.module_from_spec(_spec)
+sys.modules["cx.client"] = client
+_spec.loader.exec_module(client)
 
 
 # --- TOTP -----------------------------------------------------------------
@@ -318,41 +318,17 @@ def test_no_reading_sentinels_become_none():
     assert asyncio.run(c.get_dp(1)) == ("21.5", "°C")
 
 
-def test_discover_dedupes_by_id_and_disambiguates_repeated_captions():
-    """Captions repeat across a plant; entity names must still be distinct.
-
-    The same datapoint can also appear twice on the overview diagram, which
-    would otherwise create two entities fighting over one unique_id.
-    """
-    page = {
-        "DIE_Dp_Ary": [
-            {"Dp_Obj": {"PlantItemId": 11}, "DpTxt_Obj": {"Txt": "Temp"}},
-            {"Dp_Obj": {"PlantItemId": 12}, "DpTxt_Obj": {"Txt": "Temp"}},
-            {"Dp_Obj": {"PlantItemId": 11}, "DpTxt_Obj": {"Txt": "Temp"}},  # duplicate
-            {"Dp_Obj": {"PlantItemId": 13}, "DpTxt_Obj": {"Txt": "Unique"}},
-            {"Dp_Obj": {"PlantItemId": 14}, "DpTxt_Obj": {}},  # no caption at all
-        ]
-    }
-
+def test_read_values_skips_datapoints_whose_read_fails():
+    """Stale beats unknown: a failed read is left out of the result, so the
+    coordinator's merge keeps the entity's last value instead of blanking it."""
     def ajax(service, **params):
-        if service == "getDiagramPage":
-            return page
-        return {"value": "1", "unit": "°C"}
+        if params["plantItemId"] == 1:
+            raise RuntimeError("blip")
+        return {"value": "5", "unit": ""}
 
     c = _client_with(ajax)
-    async def _entry():
-        return "1"
-
-    c._entry_page_id = _entry
-    out = asyncio.run(c.discover())
-
-    assert [d["pid"] for d in out] == [11, 12, 13, 14], "duplicate pid not dropped"
-    names = {d["pid"]: d["name"] for d in out}
-    assert names[11] == "Temp (11)"
-    assert names[12] == "Temp (12)"
-    assert names[13] == "Unique", "a unique caption must not be decorated"
-    assert names[14] == "dp14", "missing caption should fall back to the id"
-    assert all(d["slug"] == client.slugify(d["name"].split(" (")[0]) for d in out)
+    values = asyncio.run(c.read_values([{"pid": 1}, {"pid": 2}]))
+    assert values == {2: "5"}, "the failed datapoint must be omitted, not None"
 
 
 def test_read_values_relogs_in_once_then_gives_up():
@@ -387,19 +363,36 @@ def test_read_values_recovers_when_the_retry_succeeds():
     assert asyncio.run(c.read_values([{"pid": 7}])) == {7: "42"}
 
 
-def _overview_client(pids, fetched):
-    """A client whose overview page holds ``pids``; every getDp appends to ``fetched``."""
-    page = {
-        "DIE_Dp_Ary": [
-            {"Dp_Obj": {"PlantItemId": p}, "DpTxt_Obj": {"Txt": f"Cap {p}"}} for p in pids
-        ]
-    }
+# --- discovery: the whole plant ---------------------------------------------
 
+def _tree_frame(menues=(), dps=()):
+    return {"Menues": list(menues), "DataPoints": list(dps)}
+
+
+def _plant_client(page_dps, tree, reads, fetched):
+    """A client whose fake plant serves an overview page and a device tree.
+
+    page_dps: [(pid, caption)] on the overview page.
+    tree: {node_id: frame} served by getMenuAndDataPointList; a frame is
+        {"Menues": [{"PlantItemId", "Txt"}],
+         "DataPoints": [{"PlantItemId", "Txt", "TxtForSelector"}]}.
+    reads: {pid: (value, unit)}; an entry holding an exception makes that
+        getDp raise it. Every getDp appends its pid to ``fetched``.
+    """
     def ajax(service, **params):
         if service == "getDiagramPage":
-            return page
-        fetched.append(params["plantItemId"])
-        return {"value": "21.5", "unit": "°C"}
+            return {"DIE_Dp_Ary": [
+                {"Dp_Obj": {"PlantItemId": p}, "DpTxt_Obj": {"Txt": c}}
+                for p, c in page_dps
+            ]}
+        if service == "getMenuAndDataPointList":
+            return tree[str(params["plantItemId"])]
+        pid = params["plantItemId"]
+        fetched.append(pid)
+        r = reads[pid]
+        if isinstance(r, BaseException):
+            raise r
+        return {"value": r[0], "unit": r[1]}
 
     c = _client_with(ajax)
 
@@ -410,36 +403,338 @@ def _overview_client(pids, fetched):
     return c
 
 
-def test_first_poll_reuses_the_values_discover_already_read():
-    """discover() reads each value once to classify it; the first read_values()
-    must reuse those readings instead of fetching the whole page a second time."""
+def test_sweep_unions_page_and_tree_deduping_by_id():
+    """The union keeps every datapoint once; one on both the page and the
+    tree keeps its tree context (controller, path) but gets the overview
+    tier, because it is on the overview page."""
+    tree = {
+        "1": _tree_frame(menues=[{"PlantItemId": 10, "Txt": "0.1 Controller"}]),
+        "10": _tree_frame(dps=[
+            {"PlantItemId": 12, "Txt": "Temp", "TxtForSelector": "Temp"},
+            {"PlantItemId": 13, "Txt": "Boiler temp"},
+        ]),
+    }
+    reads = {11: ("1.0", "°C"), 12: ("2.0", "°C"), 13: ("3.0", "°C")}
     fetched = []
-    c = _overview_client([11, 12], fetched)
-    descs = asyncio.run(c.discover())
-    assert fetched == [11, 12], "discover() should read each overview datapoint once"
-    assert asyncio.run(c.read_values(descs)) == {11: "21.5", 12: "21.5"}
-    assert fetched == [11, 12], "the first poll must not re-read what discover() already read"
+    c = _plant_client([(11, "Temp"), (12, "Temp")], tree, reads, fetched)
+    result = asyncio.run(c.sweep())
+
+    by_pid = {d["pid"]: d for d in result.descriptors}
+    assert set(by_pid) == {11, 12, 13}
+    assert by_pid[12]["node"] == {"pid": 10, "name": "0.1 Controller"}
+    assert by_pid[12]["path"] == "Home > 0.1 Controller"
+    assert by_pid[12]["tier"] == "overview"
+    assert by_pid[11]["node"] is None and by_pid[11]["tier"] == "overview"
+    assert by_pid[13]["tier"] == "tree"
+    assert sorted(fetched) == [11, 12, 13]
 
 
-def test_later_polls_read_everything_fresh():
-    """The discovery cache is consumed by the first read_values(); the next
-    poll must hit the wire again."""
+def test_sweep_skips_separators_and_secrets():
+    """pid-0 entries are separators, not datapoints; the activation key is
+    dropped before any read, by caption and by id."""
+    tree = {
+        "1": _tree_frame(dps=[
+            {"PlantItemId": 0, "Txt": ""},                      # separator
+            {"PlantItemId": 457, "Txt": "Some other caption"},   # secret by id
+            {"PlantItemId": 999, "Txt": "OZW activation key"},   # secret by caption
+            {"PlantItemId": 14, "Txt": "Fault text"},
+        ]),
+    }
     fetched = []
-    c = _overview_client([11, 12], fetched)
-    descs = asyncio.run(c.discover())
-    assert asyncio.run(c.read_values(descs)) == {11: "21.5", 12: "21.5"}
-    assert asyncio.run(c.read_values(descs)) == {11: "21.5", 12: "21.5"}
-    assert fetched == [11, 12, 11, 12], "the second poll must re-read from the plant"
+    c = _plant_client([], tree, {14: ("ok", "")}, fetched)
+    result = asyncio.run(c.sweep())
+    assert [d["pid"] for d in result.descriptors] == [14]
+    assert fetched == [14], "separators and secrets must never be read"
 
 
-def test_discover_reports_progress():
-    """Setup blocks on discover()'s read sweep; the progress callback is what
-    makes a large plant observable instead of a silent hang."""
+def test_sweep_retry_fuse_fail_then_succeed():
+    """A transient failure is re-queued to the back; the datapoint still lands."""
+    calls = {"n": 0}
+
+    def ajax(service, **params):
+        if service == "getDiagramPage":
+            return {"DIE_Dp_Ary": []}
+        if service == "getMenuAndDataPointList":
+            return _tree_frame(dps=[{"PlantItemId": 5, "Txt": "Flaky"}])
+        calls["n"] += 1
+        if calls["n"] == 1:
+            raise RuntimeError("blip")
+        return {"value": "7", "unit": ""}
+
+    c = _client_with(ajax)
+
+    async def _entry():
+        return "1"
+
+    c._entry_page_id = _entry
+    result = asyncio.run(c.sweep())
+    assert result.failed == set() and result.empty == set()
+    assert calls["n"] == 2, "the failed read must be re-queued and retried"
+    assert result.descriptors[0]["name"] == "Flaky"
+
+
+def test_sweep_retry_fuse_fail_forever():
+    """Three attempts, then the datapoint is failed — never empty, so a
+    network blip cannot retire a live datapoint; polling retries it."""
+    calls = {}
+
+    def ajax(service, **params):
+        if service == "getDiagramPage":
+            return {"DIE_Dp_Ary": []}
+        if service == "getMenuAndDataPointList":
+            return _tree_frame(dps=[{"PlantItemId": 6, "Txt": "Dead"}])
+        calls[params["plantItemId"]] = calls.get(params["plantItemId"], 0) + 1
+        raise RuntimeError("down")
+
+    c = _client_with(ajax)
+
+    async def _entry():
+        return "1"
+
+    c._entry_page_id = _entry
+    result = asyncio.run(c.sweep())
+    assert result.failed == {6}
+    assert result.empty == set()
+    assert calls[6] == client.SWEEP_MAX_ATTEMPTS, "the fuse is three attempts"
+
+
+def test_sweep_session_expiry_relogs_and_continues():
+    """One re-login must not lose the sweep; expiry does not consume an attempt."""
+    n = {"getDp": 0}
+
+    def ajax(service, **params):
+        if service == "getDiagramPage":
+            return {"DIE_Dp_Ary": []}
+        if service == "getMenuAndDataPointList":
+            return _tree_frame(dps=[{"PlantItemId": 7, "Txt": "Sensor"}])
+        n["getDp"] += 1
+        if n["getDp"] == 1:
+            raise client.SessionExpired("stale")
+        return {"value": "1", "unit": ""}
+
+    c = _client_with(ajax)  # _ensure is faked: the re-login path runs against it
+
+    async def _entry():
+        return "1"
+
+    c._entry_page_id = _entry
+    result = asyncio.run(c.sweep())
+    assert result.failed == set()
+    assert n["getDp"] == 2
+
+
+def test_sweep_tree_walk_relogs_on_expiry():
+    """The tree walk is part of the sweep: one re-login, then it continues."""
+    n = {"menu": 0}
+
+    def ajax(service, **params):
+        if service == "getDiagramPage":
+            return {"DIE_Dp_Ary": []}
+        if service == "getMenuAndDataPointList":
+            n["menu"] += 1
+            if n["menu"] == 1:
+                raise client.SessionExpired("stale")
+            return _tree_frame(dps=[{"PlantItemId": 8, "Txt": "Sensor"}])
+        return {"value": "1", "unit": ""}
+
+    c = _client_with(ajax)
+
+    async def _entry():
+        return "1"
+
+    c._entry_page_id = _entry
+    result = asyncio.run(c.sweep())
+    assert [d["pid"] for d in result.descriptors] == [8]
+    assert n["menu"] == 2
+
+
+def test_sweep_classifies_faults_and_zeros_as_values():
+    """A fault is a report about an unreachable sensor, a zero is a value —
+    neither is empty. Only a datapoint that reads no value is empty."""
+    tree = {"1": _tree_frame(dps=[
+        {"PlantItemId": 1, "Txt": "Flow temp"},
+        {"PlantItemId": 2, "Txt": "Sensor"},
+        {"PlantItemId": 3, "Txt": "Counter"},
+        {"PlantItemId": 4, "Txt": "Mode"},
+    ])}
+    reads = {
+        1: ("Device fault", "°C"),  # unreachable sensor: a report, not empty
+        2: ("----", ""),             # the no-reading sentinel
+        3: ("0", "%"),               # zero is a value
+        4: ("On", ""),
+    }
     fetched = []
-    c = _overview_client([11, 12], fetched)
+    c = _plant_client([], tree, reads, fetched)
+    result = asyncio.run(c.sweep())
+
+    assert result.empty == {2}
+    vals = c._discovered_values
+    assert vals[1] == "Device fault" and 1 not in result.empty
+    assert vals[3] == "0" and 3 not in result.empty
+    by_pid = {d["pid"]: d for d in result.descriptors}
+    assert by_pid[1]["numeric"] is True and by_pid[1]["temperature"] is True
+    assert by_pid[4]["component"] == "binary_sensor"
+
+
+def test_sweep_reports_progress():
+    """Setup blocks on the sweep; the progress callback is what makes a large
+    plant observable instead of a silent hang."""
+    tree = {"1": _tree_frame(dps=[
+        {"PlantItemId": 1, "Txt": "A"}, {"PlantItemId": 2, "Txt": "B"},
+    ])}
+    fetched = []
+    c = _plant_client([], tree, {1: ("1", ""), 2: ("2", "")}, fetched)
     events = []
-    asyncio.run(c.discover(on_progress=lambda done, total: events.append((done, total))))
+    asyncio.run(c.sweep(on_progress=lambda done, total: events.append((done, total))))
     assert events == [(0, 2), (1, 2), (2, 2)]
+
+
+def test_first_poll_reuses_the_values_sweep_already_read():
+    """The sweep reads each value once to classify it; the first read_values()
+    must reuse those readings instead of fetching everything a second time."""
+    tree = {"1": _tree_frame(dps=[
+        {"PlantItemId": 11, "Txt": "A"}, {"PlantItemId": 12, "Txt": "B"},
+    ])}
+    fetched = []
+    c = _plant_client([], tree, {11: ("21.5", "°C"), 12: ("40", "%")}, fetched)
+    result = asyncio.run(c.sweep())
+    n_after_sweep = len(fetched)
+    assert asyncio.run(c.read_values(result.descriptors)) == {11: "21.5", 12: "40"}
+    assert len(fetched) == n_after_sweep, "the first poll must not re-read what the sweep cached"
+
+
+def test_later_polls_read_fresh():
+    """The sweep cache is consumed by the first read_values(); the next poll
+    must hit the wire again."""
+    tree = {"1": _tree_frame(dps=[
+        {"PlantItemId": 11, "Txt": "A"}, {"PlantItemId": 12, "Txt": "B"},
+    ])}
+    fetched = []
+    c = _plant_client([], tree, {11: ("21.5", "°C"), 12: ("40", "%")}, fetched)
+    result = asyncio.run(c.sweep())
+    asyncio.run(c.read_values(result.descriptors))
+    asyncio.run(c.read_values(result.descriptors))
+    assert sorted(fetched) == [11, 11, 12, 12], "the second poll must re-read from the plant"
+
+
+# --- naming (const.py: which name a datapoint gets) --------------------------
+
+def _row(pid, caption, path=None, selector=None, node=None):
+    return {"pid": pid, "caption": caption, "path": path, "selector": selector, "node": node}
+
+
+def test_names_unique_captions_stay_bare():
+    rows = [_row(1, "Outside temp"), _row(2, "Pump speed")]
+    const.assign_names(rows)
+    assert [r["name"] for r in rows] == ["Outside temp", "Pump speed"]
+
+
+def test_names_repeated_captions_get_their_leaf_segment():
+    """Same caption under different menus of one controller: the leaf's
+    caption tells them apart — "Fault 1" exists in both fault lists."""
+    node = {"pid": 10, "name": "0.1 Controller"}
+    rows = [
+        _row(1, "Fault 1", "Home > 0.1 Controller > Faults current > Local", node=node),
+        _row(2, "Fault 1", "Home > 0.1 Controller > Faults current > System", node=node),
+    ]
+    const.assign_names(rows)
+    assert [r["name"] for r in rows] == ["Fault 1 (Local)", "Fault 1 (System)"]
+
+
+def test_names_degenerate_leaves_use_the_selector_then_the_pid():
+    """One leaf carrying identically captioned slots: the tree API's selector
+    text separates them when it differs ("Entry 1" under sixteen "Time
+    switch 14"s); the pid is the last resort (fault-text leaves carry no
+    selector)."""
+    node = {"pid": 10, "name": "0.1 Controller"}
+    path = "Home > 0.1 Controller > Settings > Message receiver > Message receiver 1 > Holidays/special days"
+    rows = [
+        _row(187, "Time switch 14", path, "Entry 1", node),
+        _row(188, "Time switch 14", path, "Entry 2", node),
+        _row(14, "Fault text", "Home > 0.1 Controller > Faults current > Local", None, node),
+        _row(17, "Fault text", "Home > 0.1 Controller > Faults current > Local", None, node),
+    ]
+    const.assign_names(rows)
+    names = [r["name"] for r in rows]
+    assert names[0] == "Time switch 14 (Entry 1)"
+    assert names[1] == "Time switch 14 (Entry 2)"
+    assert names[2] == "Fault text (14)"
+    assert names[3] == "Fault text (17)"
+
+
+def test_names_hub_duplicates_get_pid_suffixes():
+    """Overview-page datapoints have no tree path; repeated captions on the
+    page fall straight to the pid — exactly what the upgrade must preserve."""
+    rows = [_row(1311, "Boiler temp setpoint"), _row(1523, "Boiler temp setpoint")]
+    const.assign_names(rows)
+    assert [r["name"] for r in rows] == [
+        "Boiler temp setpoint (1311)", "Boiler temp setpoint (1523)",
+    ]
+
+
+def test_names_are_scoped_per_device():
+    """The same caption on two controllers stays bare on both — the device
+    separates them, not the name."""
+    n1 = {"pid": 10, "name": "A"}
+    n2 = {"pid": 20, "name": "B"}
+    rows = [_row(1, "Temp", node=n1), _row(2, "Temp", node=n2)]
+    const.assign_names(rows)
+    assert [r["name"] for r in rows] == ["Temp", "Temp"]
+
+
+# --- polling (const.py: what one poll reads) ---------------------------------
+
+def _desc(pid, tier):
+    return {"pid": pid, "tier": tier}
+
+
+def test_poll_read_set_reads_overview_every_poll_and_slices_the_tree():
+    active = [_desc(1, "overview")] + [_desc(p, "tree") for p in range(2, 12)]
+    read, cursor = const.poll_read_set(active, 0, [], 8, False)
+    assert [d["pid"] for d in read] == [1, 2, 3, 4, 5, 6, 7, 8, 9]
+    assert cursor == 8
+    read2, cursor2 = const.poll_read_set(active, cursor, [], 8, False)
+    assert [d["pid"] for d in read2] == [1, 10, 11, 2, 3, 4, 5, 6, 7]
+    assert cursor2 == 6
+
+
+def test_poll_read_set_catch_up_reads_the_whole_tree():
+    """The poll right after a restart on a persisted catalog refreshes the
+    whole tree tier in one go — not just the next slice. The tree must be
+    wider than the slice for the two to be distinguishable."""
+    active = [_desc(1, "overview")] + [_desc(p, "tree") for p in range(2, 12)]  # 10 tree
+    read, _ = const.poll_read_set(active, 0, [], 8, True)
+    assert [d["pid"] for d in read] == [1] + list(range(2, 12))
+
+
+def test_poll_read_set_retry_jumps_the_queue():
+    """A tree datapoint that never read successfully is read in the next
+    poll, ahead of the slice."""
+    active = [_desc(1, "overview"), _desc(2, "tree"), _desc(3, "tree")]
+    read, _ = const.poll_read_set(active, 0, [3], 8, False)
+    assert [d["pid"] for d in read] == [1, 3, 2]
+
+
+def test_poll_read_set_ignores_retry_pids_off_the_tree():
+    active = [_desc(1, "overview"), _desc(2, "tree")]
+    read, _ = const.poll_read_set(active, 0, [99], 8, False)
+    assert [d["pid"] for d in read] == [1, 2]
+
+
+def test_poll_read_set_empty_tree():
+    active = [_desc(1, "overview")]
+    read, cursor = const.poll_read_set(active, 0, [], 8, False)
+    assert [d["pid"] for d in read] == [1]
+    assert cursor == 0
+
+
+def test_dialog_counts_add_up():
+    """found = enabled + pre-disabled; failed is reported as a subset of
+    enabled that polling will retry."""
+    descs = [{"pid": p} for p in range(398)]
+    found, enabled, predisabled, failed = const.dialog_counts(descs, set(range(162)), {5, 6, 7})
+    assert (found, enabled, predisabled, failed) == (398, 236, 162, 3)
+    assert found == enabled + predisabled
 
 
 # --- selection (const.py: which datapoints to poll) ------------------------

@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import logging
+from collections import Counter
 from collections.abc import Iterable
 
 DOMAIN = "climatix_ic"
@@ -13,9 +14,19 @@ MANUFACTURER = "Siemens"
 CONF_TOTP_SECRET = "totp_secret"
 CONF_PLANT_ID = "plant_id"
 CONF_SCAN_INTERVAL = "scan_interval"
+# The datapoint catalog persisted with the entry (client.sweep's output), so a
+# restart reloads it instead of re-sweeping the plant for minutes.
+CONF_DESCRIPTORS = "descriptors"
 
-DEFAULT_SCAN_INTERVAL = 120  # seconds; a poll re-reads every enabled datapoint
+DEFAULT_SCAN_INTERVAL = 120  # seconds; the overview tier is re-read every poll
 MIN_SCAN_INTERVAL = 30
+
+# Tree-tier datapoints read per poll, on top of the overview tier. 8 keeps the
+# poll's duty near a quarter at the default interval (8 × ~0.8 s ≈ 6.4 s of
+# reads over the ~24 s overview sweep) and cycles the test plant's 206 active
+# tree datapoints in ~26 polls ≈ 52 minutes. One constant by design: the
+# adaptive per-datapoint cadence will replace the cursor, not widen this.
+TREE_SLICE_WIDTH = 8
 
 
 def datapoint_uid(entry_id: str, pid: int | str) -> str:
@@ -26,6 +37,101 @@ def datapoint_uid(entry_id: str, pid: int | str) -> str:
     datapoint it belongs to. Keep both sides in sync through this.
     """
     return f"{entry_id}_{pid}"
+
+
+def _leaf(path: str | None) -> str | None:
+    """The last segment of a tree path, or None for a datapoint off the tree."""
+    return path.rsplit(">", 1)[-1].strip() if path else None
+
+
+def assign_names(rows: list[dict]) -> None:
+    """Give every discovery row its display name, disambiguating per device.
+
+    Rows are dicts with pid, caption, path (full tree path or None), selector
+    (the tree API's per-datapoint text or None) and node (the top-level tree
+    node or None for the plant hub). Mutates each row, setting "name".
+
+    The name is the caption when it is unique within the device. Repeated
+    captions are separated by a path segment — the leaf menu's caption — when
+    that tells them apart; otherwise by the selector text the tree API carries
+    ("Entry 1" under sixteen identically captioned schedule slots); failing
+    both, by the datapoint id. Measured on the test plant: the selector
+    separates every degenerate schedule leaf (128 datapoints, no collisions),
+    while fault-text leaves carry no selector and fall through to the pid.
+    """
+    groups: dict[object, list[dict]] = {}
+    for r in rows:
+        key = r["node"]["pid"] if r["node"] else None
+        groups.setdefault(key, []).append(r)
+    for group in groups.values():
+        counts = Counter(r["caption"] for r in group)
+        if all(counts[r["caption"]] == 1 for r in group):
+            for r in group:
+                r["name"] = r["caption"]
+            continue
+        leaf_counts = Counter((r["caption"], _leaf(r["path"])) for r in group)
+        sel_counts = Counter((r["caption"], r["selector"]) for r in group)
+        for r in group:
+            cap = r["caption"]
+            if counts[cap] == 1:
+                r["name"] = cap
+                continue
+            leaf = _leaf(r["path"])
+            if leaf and leaf_counts[(cap, leaf)] == 1:
+                r["name"] = f"{cap} ({leaf})"
+                continue
+            sel = r["selector"]
+            if sel and sel != cap and sel_counts[(cap, sel)] == 1:
+                r["name"] = f"{cap} ({sel})"
+                continue
+            r["name"] = f"{cap} ({r['pid']})"
+
+
+def poll_read_set(
+    active: list[dict],
+    cursor: int,
+    retry_pids: list[int],
+    width: int,
+    catch_up: bool,
+) -> tuple[list[dict], int]:
+    """The descriptors this poll reads, and the tree cursor to keep.
+
+    The overview tier is read every poll; the tree tier in a rotating slice of
+    `width`, or the whole tier on a catch-up poll — the one right after a
+    restart that loaded a persisted catalog, so the tree never sits behind a
+    wall of "unknown" for a full slice cycle. Datapoints in `retry_pids`
+    (tree tier, never read successfully) jump the slice until they have read
+    once. Computing the read set per poll is what keeps the cadence a
+    per-datapoint property — the seam the adaptive backoff layers onto.
+    """
+    overview = [d for d in active if d["tier"] == "overview"]
+    tree = [d for d in active if d["tier"] == "tree"]
+    if catch_up:
+        return overview + tree, cursor
+    retry_set = set(retry_pids)
+    retry = [d for d in tree if d["pid"] in retry_set]
+    n = len(tree)
+    if n:
+        start = cursor % n
+        slice_ = [tree[(start + i) % n] for i in range(min(width, n))]
+        new_cursor = (cursor + len(slice_)) % n
+    else:
+        slice_, new_cursor = [], 0
+    read = overview + retry + [d for d in slice_ if d["pid"] not in retry_set]
+    return read, new_cursor
+
+
+def dialog_counts(
+    descriptors: list[dict], empty: set[int], failed: set[int]
+) -> tuple[int, int, int, int]:
+    """(found, enabled, pre-disabled, failed) for the confirmation dialog.
+
+    found = enabled + pre-disabled; failed is a subset of enabled — a read
+    error never pre-disables — that polling will retry.
+    """
+    found = len(descriptors)
+    predisabled = len(empty)
+    return found, found - predisabled, predisabled, len(failed)
 
 
 def active_descriptors(

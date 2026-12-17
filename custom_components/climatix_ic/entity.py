@@ -29,15 +29,32 @@ class ClimatixEntity(CoordinatorEntity[ClimatixCoordinator]):
         # called e.g. "bthome" would collide with another integration. Namespace it with our
         # domain, a short plant discriminator (plants can share a name), and the datapoint id:
         #   sensor.climatix_ic_ece2026b_boiler_temp_setpoint_1311
-        plant_short = entry.data[CONF_PLANT_ID].split("-", 1)[0]
+        # The slug comes from the bare caption, never the disambiguated name, so existing
+        # entity ids survive a naming change.
+        plant_id = entry.data[CONF_PLANT_ID]
+        plant_short = plant_id.split("-", 1)[0]
         object_id = f"{DOMAIN}_{plant_short}_{desc['slug']}_{desc['pid']}"
         self.entity_id = async_generate_entity_id(f"{platform}.{{}}", object_id, hass=coordinator.hass)
-        self._attr_device_info = DeviceInfo(
-            identifiers={(DOMAIN, entry.data[CONF_PLANT_ID])},
-            name=entry.title,
-            manufacturer=MANUFACTURER,
-            model="Climatix IC",
-        )
+        node = desc.get("node")
+        if node:
+            # One device per top-level tree node — the controller — named with
+            # the tree's own caption, bus address included, so the two boiler
+            # controllers can be told apart.
+            self._attr_device_info = DeviceInfo(
+                identifiers={(DOMAIN, f"{plant_id}_{node['pid']}")},
+                name=node["name"],
+                manufacturer=MANUFACTURER,
+                model="Climatix IC",
+            )
+        else:
+            # Overview-only datapoints stay on the plant hub, which keeps its
+            # historical identity.
+            self._attr_device_info = DeviceInfo(
+                identifiers={(DOMAIN, plant_id)},
+                name=entry.title,
+                manufacturer=MANUFACTURER,
+                model="Climatix IC",
+            )
 
     @property
     def _value(self):

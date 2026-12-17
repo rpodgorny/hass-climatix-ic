@@ -26,7 +26,7 @@
       },
       "discovered": {
         "title": "Climatix IC",
-        "description": "Reading complete — **{count}** datapoints found."
+        "description": "Reading complete — **{count}** datapoints found — **{enabled}** enabled, **{predisabled}** pre-disabled (no reading); **{failed}** of the enabled failed to read and will be retried."
       },
       "reconfigure": {
         "title": "Climatix IC",
@@ -79,7 +79,7 @@
           "scan_interval": "Poll interval (seconds)"
         },
         "data_description": {
-          "scan_interval": "How often to re-read every datapoint from the Climatix cloud. Each poll re-reads the whole plant, so keep this reasonable — the default is 120 seconds."
+          "scan_interval": "How often the integration polls the plant. The overview page is re-read every interval; the rest of the device tree in small rotating slices, so a full tree refresh takes many intervals — roughly an hour at the default. Keep this reasonable — the default is 120 seconds."
         }
       }
     }

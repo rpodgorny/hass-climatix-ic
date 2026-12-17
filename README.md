@@ -9,8 +9,11 @@ heating plant into Home Assistant. No cloud broker, no Docker, no YAML — add i
 the UI, enter your account, and the plant's datapoints show up as entities.
 
 It logs in to the Climatix IC cloud the same way the web UI does (Azure AD B2C +
-authenticator TOTP), auto-discovers every datapoint on the plant's web overview page,
-and polls their values. Entity names, units and types come straight from Climatix.
+authenticator TOTP), discovers every datapoint the plant knows — the overview page
+and the full device tree — groups them under their controllers, and polls their
+values. Datapoints the plant has no reading for are created pre-disabled; re-enable
+any of them from the entity UI when it gains a value. Entity names, units and types
+come straight from Climatix.
 
 ## Installation
 
@@ -107,10 +110,14 @@ Don't paste it into untrusted websites — it's the full second factor.
   If you have an account with operate/command privilege on the plant (or an APIM
   subscription key for the documented `PUT /DataPoints` API), open an issue — write
   support can be added and validated properly.
-- **Cloud polling.** Each poll re-reads every datapoint over the Climatix cloud; keep
-  the interval reasonable. The session is reused and only re-established when it expires.
+- **Cloud polling.** The overview page is re-read every poll; the rest of the device
+  tree in small rotating slices, so a full tree refresh takes many intervals — roughly
+  an hour at the default. The Climatix server reads one datapoint per request and is
+  slow by design; keep the interval reasonable. The session is reused and only
+  re-established when it expires.
 - Datapoint captions from Climatix are not unique (e.g. two boilers both report
-  *"Boiler temp actual value"*); such entities get the datapoint id appended to their name.
+  *"Boiler temp actual value"*); repeats are separated by their menu path or the
+  tree's own slot text, with the datapoint id as the last resort.
 
 ## Disclaimer
 

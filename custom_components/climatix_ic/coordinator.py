@@ -10,22 +10,42 @@ from homeassistant.helpers import entity_registry as er
 from homeassistant.helpers.update_coordinator import DataUpdateCoordinator, UpdateFailed
 
 from .client import AuthError, ClimatixClient, ClimatixError
-from .const import DOMAIN, LOGGER, active_descriptors
+from .const import DOMAIN, LOGGER, TREE_SLICE_WIDTH, active_descriptors, poll_read_set
 
 
 class ClimatixCoordinator(DataUpdateCoordinator[dict]):
-    """Logs in once, discovers datapoints once, then re-reads values every interval."""
+    """Logs in once, discovers the plant once, then polls in two tiers.
+
+    Every poll reads the whole overview tier plus a rotating slice of the tree
+    tier (const.TREE_SLICE_WIDTH), so polling fits the scan interval no matter
+    how large the tree is. After a restart that loaded a persisted catalog, the
+    next poll is a one-time catch-up that reads the whole tree tier, so no
+    entity sits behind "unknown" for a full slice cycle.
+    """
 
     def __init__(
         self, hass: HomeAssistant, client: ClimatixClient, scan_interval: int, entry_id: str,
-        descriptors: list[dict] | None = None,
+        descriptors: list[dict] | None = None, retry: list[int] | None = None,
+        catch_up: bool = False,
     ) -> None:
         super().__init__(hass, LOGGER, name=DOMAIN, update_interval=timedelta(seconds=scan_interval))
         self.client = client
-        # Descriptors the config flow already read on a fresh setup; None
-        # means the first poll has to discover them.
+        # Descriptors the config flow's sweep already read, or the catalog
+        # persisted with the entry; None means the first refresh has to
+        # discover the plant itself (the upgrade path).
         self.descriptors: list[dict] | None = descriptors
+        # Tree-tier datapoints that never read successfully (the sweep's
+        # failures). They jump the slice until they have read once.
+        self._retry_pids: list[int] = list(retry or [])
+        # One-time whole-tree read after a restart on a persisted catalog.
+        self._catch_up = catch_up
+        self._cursor = 0
+        self._polls = 0
         self._entry_id = entry_id
+        # Set when this coordinator ran the discovery sweep itself; the entry
+        # setup uses them for the pre-disable pass and the catalog.
+        self.swept = False
+        self.sweep_empty: set[int] | None = None
 
     def _progress(self, done: int, total: int) -> None:
         """Log the first-poll read sweep: setup blocks on it, so a large plant
@@ -50,12 +70,40 @@ class ClimatixCoordinator(DataUpdateCoordinator[dict]):
     async def _async_update_data(self) -> dict:
         try:
             if self.descriptors is None:
-                # discover() authenticates and opens the plant session itself.
-                # It reads every overview datapoint once to classify it (a
-                # sample value is needed), so disabled datapoints are read on
-                # the first poll; the _active() skip applies to later polls.
-                self.descriptors = await self.client.discover(on_progress=self._progress)
-            return await self.client.read_values(self._active(self.descriptors))
+                # Nothing was handed over and nothing was persisted: the first
+                # refresh discovers the whole plant. The sweep reads and caches
+                # every value, so this refresh hands the cache to the entities
+                # instead of polling — they are born with values.
+                result = await self.client.sweep(on_progress=self._progress)
+                self.descriptors = result.descriptors
+                self.swept = True
+                self.sweep_empty = result.empty
+                self._retry_pids = [
+                    d["pid"] for d in result.descriptors
+                    if d["pid"] in result.failed and d["tier"] == "tree"
+                ]
+                return await self.client.read_values(self.descriptors)
+            active = self._active(self.descriptors)
+            # The catch-up fires on the poll after the blocking first read, so
+            # setup stays fast and the catch-up runs in the background.
+            catch_up = self._catch_up and self._polls >= 1
+            read_set, self._cursor = poll_read_set(
+                active, self._cursor, self._retry_pids, TREE_SLICE_WIDTH, catch_up
+            )
+            self._catch_up = self._catch_up and not catch_up
+            values = await self.client.read_values(read_set)
+            # Stale beats unknown: datapoints outside this read set — and ones
+            # whose read failed — keep the value the last poll produced.
+            data = dict(self.data or {})
+            data.update(values)
+            # A retried datapoint leaves the queue once it has read successfully;
+            # one that was disabled in the meantime leaves too.
+            active_pids = {d["pid"] for d in active}
+            self._retry_pids = [
+                p for p in self._retry_pids if p in active_pids and p not in values
+            ]
+            self._polls += 1
+            return data
         except AuthError as e:
             raise ConfigEntryAuthFailed(str(e)) from e
         except ClimatixError as e:

@@ -237,10 +237,7 @@ primitive). The levers are selection and cadence:
   coordinator filters them via the entity registry each poll). Config/YAML
   selection for anything that must be fresher than the cursor gives is
   still open — converges with issue #2's YAML request.
-- Open check (implementation): `getMenuAndDataPointList` also returns
-  `TxtForSelector` per datapoint — it may disambiguate degenerate captions
-  (one leaf carrying 16 DPs all captioned "Time switch 14") better than pid
-  suffixes; compare before finalising entity names.
+- Resolved during implementation (Dec 2026): `TxtForSelector` differs from the caption on exactly the 128 schedule-slot datapoints ("Time switch 14" → "Entry 1"…"Entry 16", "Send messages 1" → the weekday names), with no collisions inside their leaves — it disambiguates every degenerate schedule leaf and beats pid suffixes there. Fault-text leaves carry no selector (selector == caption) and fall through to the pid suffix. Shipped naming rule: caption → leaf segment → selector → pid.
 - Future hook: `getDp`'s `hasEni`/`eniThreshold`/`state` +
   `getEniStatePlant`/`getEniStateMenu` could back an ENI energy-indicator
   feature.
