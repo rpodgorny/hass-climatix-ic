@@ -76,7 +76,7 @@ async def async_setup_entry(hass: HomeAssistant, entry: ClimatixConfigEntry) -> 
         # fires update_listeners, so persisting after the listener exists
         # would reload the entry and tear down the entities this setup just
         # built.
-        await hass.config_entries.async_update_entry(
+        hass.config_entries.async_update_entry(
             entry, data={**entry.data, CONF_DESCRIPTORS: coordinator.descriptors}
         )
     entry.async_on_unload(entry.add_update_listener(_reload_on_options))
