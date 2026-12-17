@@ -20,7 +20,7 @@ from homeassistant.data_entry_flow import UnknownFlow
 import aiohttp
 from homeassistant.helpers.aiohttp_client import async_create_clientsession
 
-from .client import AuthError, ClimatixClient, SweepResult
+from .client import AuthError, ClimatixClient, Discovered, SweepResult
 from .const import (
     CONF_PLANT_ID,
     CONF_SCAN_INTERVAL,
@@ -364,8 +364,8 @@ class ClimatixConfigFlow(ConfigFlow, domain=DOMAIN):
         plant.
         """
         discovered = self.hass.data.setdefault(DOMAIN, {}).setdefault("discovered", {})
-        discovered[self._plant["id"]] = (
-            self._client, result.descriptors, result.empty, result.failed,
+        discovered[self._plant["id"]] = Discovered(
+            self._client, result.descriptors, result.empty, result.failed
         )
 
     async def _create(self, plant: dict) -> ConfigFlowResult:

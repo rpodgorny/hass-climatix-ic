@@ -31,6 +31,7 @@ import struct
 import time
 from collections.abc import Callable
 from dataclasses import dataclass, field
+from typing import NamedTuple
 
 import aiohttp
 import yarl
@@ -159,6 +160,20 @@ class SweepResult:
     descriptors: list[dict]
     empty: set[int] = field(default_factory=set)
     failed: set[int] = field(default_factory=set)
+
+
+class Discovered(NamedTuple):
+    """What the config flow's sweep hands to the entry setup.
+
+    The client the sweep logged in with travels along, so the entry's first
+    refresh reuses that session instead of logging in and sweeping again; the
+    empty and failed sets drive the pre-disable pass and the retry queue.
+    """
+
+    client: ClimatixClient
+    descriptors: list[dict]
+    empty: set[int]
+    failed: set[int]
 
 
 class ClimatixClient:
@@ -320,6 +335,17 @@ class ClimatixClient:
         if self.base is None:
             await self._open_remoteweb()
 
+    async def _relogin(self) -> None:
+        """Force a clean re-login after a session expiry.
+
+        The session cookie stays — login() clears its own cookie jar — but the
+        authentication and plant state go, so the next _ensure() logs in and
+        reopens the plant session.
+        """
+        self._authed = False
+        self.base = self.sid = None
+        await self._ensure()
+
     async def _ajax(self, service: str, **params):
         q = "".join(f"{k}={v}&" for k, v in params.items())
         async with self.s.get(
@@ -372,9 +398,7 @@ class ClimatixClient:
             except SessionExpired:
                 if attempt:
                     raise ClimatixError(f"device tree walk failed at node {node}") from None
-                self._authed = False
-                self.base = self.sid = None
-                await self._ensure()  # re-login and reopen the plant session
+                await self._relogin()
 
     async def _tree_rows(self) -> list[dict]:
         """Every datapoint in the device tree, with its path and controller.
@@ -412,7 +436,12 @@ class ClimatixClient:
                 if isinstance(m, dict) and m.get("PlantItemId"):
                     cap = str(m.get("Txt") or "?").strip()
                     info = {"pid": _pid(m["PlantItemId"]), "name": cap}
-                    await walk(info["pid"], f"{path} > {cap}", info)
+                    # The first menu below Home is the controller; deeper menus
+                    # inherit it, so a datapoint's node is always its
+                    # controller, however deep the tree nests — entities group
+                    # under controllers, not under leaf menus named "Local".
+                    # Home-level datapoints (node_info None) stay on the hub.
+                    await walk(info["pid"], f"{path} > {cap}", node_info or info)
 
         await walk(1, "Home", None)
         return rows
@@ -477,10 +506,8 @@ class ClimatixClient:
                     if recoveries > 2:
                         attempts[pid] = attempts.get(pid, 0) + 1
                         break
-                    self._authed = False
-                    self.base = self.sid = None
                     try:
-                        await self._ensure()
+                        await self._relogin()
                     except Exception:
                         attempts[pid] = attempts.get(pid, 0) + 1
                         break
@@ -502,6 +529,16 @@ class ClimatixClient:
                     empty.add(pid)
             elif attempts.get(pid, 0) >= SWEEP_MAX_ATTEMPTS:
                 failed.add(pid)
+                # The datapoint stays visible: an enabled, unknown entity that
+                # polling retries (the tree tier's jump queue), never a missing
+                # entity — a network blip must not retire a live datapoint. Its
+                # classification is the unknown-data default: a text sensor.
+                desc = describe(r["caption"], None, "")
+                desc.update(
+                    pid=pid, name=r["name"], slug=slugify(r["caption"]),
+                    tier=r["tier"], node=r["node"], path=r["path"],
+                )
+                descriptors.append(desc)
                 done += 1
                 if on_progress is not None:
                     on_progress(done, total)
@@ -537,8 +574,5 @@ class ClimatixClient:
                             continue  # per-datapoint tolerance; see docstring
                 return out
             except SessionExpired:
-                # Force a clean re-login. The session stays — login() clears its
-                # cookie jar — but the authentication and plant state go.
-                self._authed = False
-                self.base = self.sid = None
+                await self._relogin()
         raise SessionExpired("re-login did not recover session")

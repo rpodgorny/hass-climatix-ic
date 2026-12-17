@@ -7,7 +7,13 @@ from homeassistant.helpers.device_registry import DeviceInfo
 from homeassistant.helpers.entity import async_generate_entity_id
 from homeassistant.helpers.update_coordinator import CoordinatorEntity
 
-from .const import CONF_PLANT_ID, DOMAIN, MANUFACTURER, datapoint_uid
+from .const import (
+    CONF_PLANT_ID,
+    DOMAIN,
+    MANUFACTURER,
+    controller_device_id,
+    datapoint_uid,
+)
 from .coordinator import ClimatixCoordinator
 
 
@@ -41,7 +47,7 @@ class ClimatixEntity(CoordinatorEntity[ClimatixCoordinator]):
             # the tree's own caption, bus address included, so the two boiler
             # controllers can be told apart.
             self._attr_device_info = DeviceInfo(
-                identifiers={(DOMAIN, f"{plant_id}_{node['pid']}")},
+                identifiers={(DOMAIN, controller_device_id(plant_id, node))},
                 name=node["name"],
                 manufacturer=MANUFACTURER,
                 model="Climatix IC",

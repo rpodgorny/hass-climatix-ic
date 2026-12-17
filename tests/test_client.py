@@ -429,6 +429,23 @@ def test_sweep_unions_page_and_tree_deduping_by_id():
     assert sorted(fetched) == [11, 12, 13]
 
 
+def test_sweep_nodes_every_datapoint_at_its_controller():
+    """node is the top-level controller, however deep the tree nests: entities
+    group under controllers, not under leaf menus named "Local" or "System"."""
+    tree = {
+        "1": _tree_frame(menues=[{"PlantItemId": 10, "Txt": "0.1 Controller"}]),
+        "10": _tree_frame(menues=[{"PlantItemId": 20, "Txt": "Faults current"}]),
+        "20": _tree_frame(menues=[{"PlantItemId": 30, "Txt": "Local"}]),
+        "30": _tree_frame(dps=[{"PlantItemId": 14, "Txt": "Fault text"}]),
+    }
+    fetched = []
+    c = _plant_client([], tree, {14: ("ok", "")}, fetched)
+    result = asyncio.run(c.sweep())
+    desc = result.descriptors[0]
+    assert desc["node"] == {"pid": 10, "name": "0.1 Controller"}
+    assert desc["path"] == "Home > 0.1 Controller > Faults current > Local"
+
+
 def test_sweep_skips_separators_and_secrets():
     """pid-0 entries are separators, not datapoints; the activation key is
     dropped before any read, by caption and by id."""
@@ -496,6 +513,12 @@ def test_sweep_retry_fuse_fail_forever():
     assert result.failed == {6}
     assert result.empty == set()
     assert calls[6] == client.SWEEP_MAX_ATTEMPTS, "the fuse is three attempts"
+    # The fused-out datapoint stays visible: an enabled, unknown entity that
+    # polling retries — never a missing entity, and never pre-disabled. Its
+    # classification is the unknown-data default: a text sensor.
+    assert [d["pid"] for d in result.descriptors] == [6]
+    assert result.descriptors[0]["component"] == "sensor"
+    assert result.descriptors[0]["numeric"] is False
 
 
 def test_sweep_session_expiry_relogs_and_continues():

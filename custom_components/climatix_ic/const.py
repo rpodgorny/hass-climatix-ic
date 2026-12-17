@@ -39,6 +39,16 @@ def datapoint_uid(entry_id: str, pid: int | str) -> str:
     return f"{entry_id}_{pid}"
 
 
+def controller_device_id(plant_id: str, node: dict) -> str:
+    """The HA device identifier of a controller device.
+
+    Single source of truth for the format: entity.py uses it when it creates
+    the controller device, and the one-time migration in __init__.py looks the
+    same device up by it. Keep both sides in sync through this.
+    """
+    return f"{plant_id}_{node['pid']}"
+
+
 def _leaf(path: str | None) -> str | None:
     """The last segment of a tree path, or None for a datapoint off the tree."""
     return path.rsplit(">", 1)[-1].strip() if path else None
