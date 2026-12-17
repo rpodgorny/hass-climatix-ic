@@ -32,6 +32,11 @@ from .const import (
     dialog_counts,
 )
 
+# User-facing strings live in BOTH strings.json and translations/en.json, which
+# mirror each other: Home Assistant reads only the translation at runtime, so a
+# string added to strings.json alone silently never appears (the 0.4.0b2 bug).
+# Update both files whenever you touch a flow string.
+
 # How often the progress step re-renders while the discovery sweep runs; a
 # few seconds is as often as anyone reads it.
 _PROGRESS_REFRESH_INTERVAL = 3.0
