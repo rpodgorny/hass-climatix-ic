@@ -177,7 +177,7 @@ class SweepResult:
 
 
 class Discovered(NamedTuple):
-    """What the config flow's sweep hands to the entry setup.
+    """What a Setup's sweep hands to the entry load that follows it.
 
     The client the sweep logged in with travels along, so the entry's first
     refresh reuses that session instead of logging in and sweeping again; the

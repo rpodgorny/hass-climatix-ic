@@ -15,11 +15,11 @@ from .const import DOMAIN, LOGGER, TREE_SLICE_WIDTH, active_descriptors, poll_re
 
 class ClimatixCoordinator(DataUpdateCoordinator[dict]):
     """Logs in once and polls in two tiers; the datapoint set it polls is
-    handed over by setup, never discovered here.
+    handed over by the entry load, never swept here.
 
     Every poll reads the whole overview tier plus a rotating slice of the tree
     tier (const.TREE_SLICE_WIDTH), so polling fits the scan interval no matter
-    how large the tree is. After a restart that loaded a persisted catalog, the
+    how large the tree is. After a Startup, which loads a persisted catalog, the
     next poll is a one-time catch-up that reads the whole tree tier, so no
     entity sits behind "unknown" for a full slice cycle.
     """
@@ -31,9 +31,9 @@ class ClimatixCoordinator(DataUpdateCoordinator[dict]):
     ) -> None:
         super().__init__(hass, LOGGER, name=DOMAIN, update_interval=timedelta(seconds=scan_interval))
         self.client = client
-        # The working set: descriptors the config flow's sweep produced (a
-        # fresh setup or reconfigure), or the persisted catalog intersected
-        # with the registry (a restart). The coordinator never discovers.
+        # The working set: descriptors a Setup's sweep produced, or the
+        # persisted catalog intersected with the registry (a Startup). The
+        # coordinator never sweeps.
         self.descriptors: list[dict] = descriptors
         # Tree-tier datapoints that never read successfully (the sweep's
         # failures). They jump the slice until they have read once. The tier
@@ -41,13 +41,13 @@ class ClimatixCoordinator(DataUpdateCoordinator[dict]):
         # retries tree-tier pids anyway.
         tree_pids = {d["pid"] for d in descriptors if d["tier"] == "tree"}
         self._retry_pids: list[int] = [p for p in (retry or []) if p in tree_pids]
-        # One-time whole-tree read after a restart on a persisted catalog.
+        # One-time whole-tree read after a Startup.
         self._catch_up = catch_up
         # The stable inverse of _catch_up, captured once at construction: True
-        # when this setup is a provisioning sweep (fresh config or reconfigure),
-        # False on a restart. Entities read it to decide whether to assert their
-        # device display names — only a sweep may name a device, so a restart
-        # passes Undefined and leaves the registry untouched (ADR 0001).
+        # when this load follows a Setup, False on a Startup. Entities read it
+        # to decide whether to assert their device display names — only a
+        # Setup may name a device, so a Startup passes Undefined and leaves
+        # the registry untouched (ADR 0001).
         self.swept = not catch_up
         self._cursor = 0
         self._polls = 0
@@ -68,8 +68,8 @@ class ClimatixCoordinator(DataUpdateCoordinator[dict]):
 
     async def _async_update_data(self) -> dict:
         try:
-            # First refresh on descriptors a sweep just produced — handed over
-            # by the config flow: the sweep cache holds every value, so hand
+            # First refresh after a Setup, on the descriptors its sweep just
+            # produced: the sweep cache holds every value, so hand
             # them all to the entities (they are born with values) and give the
             # sweep's fused-out datapoints one more read. No catch-up is
             # scheduled on this path — the cache is complete — which is what
@@ -83,15 +83,15 @@ class ClimatixCoordinator(DataUpdateCoordinator[dict]):
             active = self._active(self.descriptors)
             catch_up = self._catch_up and self._polls >= 1
             if self._catch_up and not catch_up:
-                # First refresh after a restart on a persisted catalog: the
-                # blocking read stays overview-tier-only — fast, and bad
-                # credentials still surface as a setup error. The next poll is
-                # the catch-up that refreshes the tree tier in the background;
-                # the entry setup requests it as soon as the entities exist.
+                # First refresh of a Startup: the blocking read stays
+                # overview-tier-only — fast, and bad credentials still fail
+                # the entry load. The next poll is the catch-up that refreshes
+                # the tree tier in the background; the entry load requests it
+                # as soon as the entities exist.
                 read_set = [d for d in active if d["tier"] == "overview"]
             else:
                 # The catch-up fires on the poll after the blocking first read,
-                # so setup stays fast and the catch-up runs in the background.
+                # so Startup stays fast and the catch-up runs in the background.
                 read_set, self._cursor = poll_read_set(
                     active, self._cursor, self._retry_pids, TREE_SLICE_WIDTH, catch_up
                 )

@@ -16,7 +16,7 @@ CONF_TOTP_SECRET = "totp_secret"
 CONF_PLANT_ID = "plant_id"
 CONF_SCAN_INTERVAL = "scan_interval"
 # The datapoint catalog persisted with the entry (client.sweep's output), so a
-# restart reloads it instead of re-sweeping the plant for minutes.
+# Startup reloads it instead of re-sweeping the plant for minutes.
 CONF_DESCRIPTORS = "descriptors"
 
 DEFAULT_SCAN_INTERVAL = 120  # seconds; the overview tier is re-read every poll
@@ -152,7 +152,7 @@ def poll_read_set(
 
     The overview tier is read every poll; the tree tier in a rotating slice of
     `width`, or the whole tier on a catch-up poll — the one right after a
-    restart that loaded a persisted catalog, so the tree never sits behind a
+    Startup loaded the persisted catalog, so the tree never sits behind a
     wall of "unknown" for a full slice cycle. Datapoints in `retry_pids`
     (tree tier, never read successfully) jump the slice until they have read
     once. Computing the read set per poll is what keeps the cadence a
@@ -189,7 +189,7 @@ def dialog_counts(
     platform keeps that entity's state: pre-disable applies only to new
     entities, so on a reconfigure an empty datapoint the user enabled stays
     enabled and one the user disabled stays disabled. A new datapoint is
-    disabled when it is empty. A fresh setup passes no `registry_entries` —
+    disabled when it is empty. An initial Setup passes no `registry_entries` —
     any iterable of entity-registry entries exposing `.domain`, `.unique_id`
     and `.disabled_by` — so every empty datapoint counts as disabled.
 

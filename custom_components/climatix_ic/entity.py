@@ -48,7 +48,7 @@ class ClimatixEntity(CoordinatorEntity[ClimatixCoordinator]):
             # One device per top-level tree node — the controller. Its display
             # name is built from the tree's raw caption by controller_device_name
             # (format and fallback in that docstring). It is asserted only when
-            # this setup is a provisioning sweep; on a restart the name stays
+            # this load follows a Setup; on a Startup the name stays
             # Undefined, so the device-registry re-resolution HA runs on every
             # entity add is a no-op: the controller and any user rename are left
             # untouched (ADR 0001: Startup only reads the registry).
@@ -60,8 +60,8 @@ class ClimatixEntity(CoordinatorEntity[ClimatixCoordinator]):
             )
         else:
             # Overview-only datapoints stay on the plant hub, which keeps its
-            # historical identity. Its name is asserted on a sweep like the
-            # controller names; a restart leaves it alone.
+            # historical identity. Its name is asserted after a Setup like the
+            # controller names; a Startup leaves it alone.
             self._attr_device_info = DeviceInfo(
                 identifiers={(DOMAIN, plant_id)},
                 name=entry.title if coordinator.swept else Undefined,
