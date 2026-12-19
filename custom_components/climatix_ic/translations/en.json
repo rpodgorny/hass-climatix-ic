@@ -26,7 +26,7 @@
       },
       "discovered": {
         "title": "Climatix IC",
-        "description": "Reading complete — **{count}** datapoints found — **{enabled}** enabled, **{predisabled}** pre-disabled (no reading); **{failed}** of the enabled failed to read and will be retried."
+        "description": "Reading complete — **{count}** datapoints found — **{enabled}** enabled, **{disabled}** disabled (no reading, or already disabled); **{failed}** of the enabled failed to read and will be retried."
       },
       "reconfigure": {
         "title": "Climatix IC",

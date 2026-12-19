@@ -167,16 +167,37 @@ def poll_read_set(
 
 
 def dialog_counts(
-    descriptors: list[dict], empty: set[int], failed: set[int]
+    descriptors: list[dict],
+    empty: set[int],
+    failed: set[int],
+    entry_id: str | None = None,
+    registry_entries: Iterable = (),
 ) -> tuple[int, int, int, int]:
-    """(found, enabled, pre-disabled, failed) for the confirmation dialog.
+    """(found, enabled, disabled, failed) for the confirmation dialog.
 
-    found = enabled + pre-disabled; failed is a subset of enabled — a read
-    error never pre-disables — that polling will retry.
+    The counts state what the entity set will be once the entry is set up,
+    not what the sweep read. A datapoint whose entity already exists on its
+    platform keeps that entity's state: pre-disable applies only to new
+    entities, so on a reconfigure an empty datapoint the user enabled stays
+    enabled and one the user disabled stays disabled. A new datapoint is
+    disabled when it is empty. A fresh setup passes no `registry_entries` —
+    any iterable of entity-registry entries exposing `.domain`, `.unique_id`
+    and `.disabled_by` — so every empty datapoint counts as disabled.
+
+    found = enabled + disabled; failed is the subset of enabled that polling
+    will retry — a read error never pre-disables, and a disabled entity is
+    not polled.
     """
+    existing = {
+        (r.domain, r.unique_id): bool(r.disabled_by) for r in registry_entries
+    }
+    disabled = set()
+    for d in descriptors:
+        key = (d["component"], datapoint_uid(entry_id, d["pid"]))
+        if existing.get(key, d["pid"] in empty):
+            disabled.add(d["pid"])
     found = len(descriptors)
-    predisabled = len(empty)
-    return found, found - predisabled, predisabled, len(failed)
+    return found, found - len(disabled), len(disabled), len(failed - disabled)
 
 
 def active_descriptors(

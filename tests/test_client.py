@@ -770,12 +770,49 @@ def test_poll_read_set_empty_tree():
 
 
 def test_dialog_counts_add_up():
-    """found = enabled + pre-disabled; failed is reported as a subset of
-    enabled that polling will retry."""
-    descs = [{"pid": p} for p in range(398)]
-    found, enabled, predisabled, failed = const.dialog_counts(descs, set(range(162)), {5, 6, 7})
-    assert (found, enabled, predisabled, failed) == (398, 236, 162, 3)
-    assert found == enabled + predisabled
+    """A fresh setup: found = enabled + disabled, every empty datapoint is
+    pre-disabled, and failed is a subset of enabled that polling will retry."""
+    descs = [{"pid": p, "component": "sensor"} for p in range(398)]
+    found, enabled, disabled, failed = const.dialog_counts(
+        descs, set(range(162)), {200, 201, 202}
+    )
+    assert (found, enabled, disabled, failed) == (398, 236, 162, 3)
+    assert found == enabled + disabled
+
+
+def _counted(entity_id, unique_id, disabled_by):
+    return types.SimpleNamespace(
+        domain=entity_id.split(".")[0], unique_id=unique_id, disabled_by=disabled_by
+    )
+
+
+def test_dialog_counts_keep_an_existing_entitys_state_on_reconfigure():
+    """Pre-disable touches only new entities, so the dialog must not announce
+    it for existing ones: an empty datapoint the user enabled stays enabled,
+    and one with a reading the user disabled stays disabled."""
+    descs = [{"pid": p, "component": "sensor"} for p in (1, 2, 3)]
+    regs = [
+        _counted("sensor.a", "e1_1", None),    # empty, but the user enabled it
+        _counted("sensor.b", "e1_2", "user"),  # has a reading, user disabled it
+    ]
+    counts = const.dialog_counts(descs, {1, 3}, set(), "e1", regs)
+    assert counts == (3, 1, 2, 0)  # enabled: 1; disabled: 2 (kept) and 3 (new, empty)
+
+
+def test_dialog_counts_treat_a_datapoint_on_a_new_platform_as_new():
+    """The old platform's entity is removed by the resync; its state does not
+    carry over to the new one."""
+    descs = [{"pid": 1, "component": "binary_sensor"}]
+    regs = [_counted("sensor.a", "e1_1", "integration")]
+    assert const.dialog_counts(descs, set(), set(), "e1", regs) == (1, 1, 0, 0)
+
+
+def test_dialog_counts_do_not_promise_a_retry_for_a_disabled_datapoint():
+    """Polling skips disabled entities, so a failed datapoint whose entity
+    stays disabled is not among those that will be retried."""
+    descs = [{"pid": p, "component": "sensor"} for p in (1, 2)]
+    regs = [_counted("sensor.a", "e1_1", "user")]
+    assert const.dialog_counts(descs, set(), {1, 2}, "e1", regs) == (2, 1, 1, 1)
 
 
 # --- selection (const.py: which datapoints to poll) ------------------------

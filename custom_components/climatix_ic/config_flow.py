@@ -17,6 +17,7 @@ from homeassistant.config_entries import (
 from homeassistant.const import CONF_PASSWORD, CONF_USERNAME
 from homeassistant.core import callback
 from homeassistant.data_entry_flow import UnknownFlow
+from homeassistant.helpers import entity_registry as er
 from homeassistant.helpers.aiohttp_client import async_create_clientsession
 
 from .client import AuthError, ClimatixClient, Discovered, SweepResult
@@ -256,9 +257,11 @@ class ClimatixConfigFlow(ConfigFlow, domain=DOMAIN):
         — removes the race entirely; the hop's progress event re-renders the
         dialog onto this form.
 
-        The form states what the sweep found — found = enabled + pre-disabled,
-        with failed called out as a subset of enabled that polling will retry —
-        so the numbers add up before the user commits.
+        The form states what the entity set will be — found = enabled +
+        disabled, with failed called out as a subset of enabled that polling
+        will retry — so the numbers add up before the user commits. On a
+        reconfigure the existing entities keep their state, so the counts are
+        taken against the registry rather than from the sweep alone.
         """
         if self._discover_error:
             self._errors = {"base": self._discover_error}
@@ -269,8 +272,15 @@ class ClimatixConfigFlow(ConfigFlow, domain=DOMAIN):
             )
         result = self._discover_task.result()
         if user_input is None:
-            found, enabled, predisabled, failed = dialog_counts(
-                result.descriptors, result.empty, result.failed
+            if self.source == SOURCE_RECONFIGURE:
+                entry_id = self._get_reconfigure_entry().entry_id
+                existing = er.async_entries_for_config_entry(
+                    er.async_get(self.hass), entry_id
+                )
+            else:
+                entry_id, existing = None, []
+            found, enabled, disabled, failed = dialog_counts(
+                result.descriptors, result.empty, result.failed, entry_id, existing
             )
             return self.async_show_form(
                 step_id="discovered",
@@ -278,7 +288,7 @@ class ClimatixConfigFlow(ConfigFlow, domain=DOMAIN):
                 description_placeholders={
                     "count": str(found),
                     "enabled": str(enabled),
-                    "predisabled": str(predisabled),
+                    "disabled": str(disabled),
                     "failed": str(failed),
                 },
             )
