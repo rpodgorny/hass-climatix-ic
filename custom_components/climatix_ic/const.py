@@ -199,3 +199,19 @@ def active_descriptors(
         if r.config_entry_id == entry_id and not r.disabled_by
     }
     return [d for d in descriptors if datapoint_uid(entry_id, d["pid"]) in enabled]
+
+
+def vanished_entity_ids(
+    descriptors: list[dict], entry_id: str, registry_entries: Iterable
+) -> list[str]:
+    """The entity ids a sweep's catalog no longer backs.
+
+    `registry_entries` is any iterable of entity-registry entries exposing
+    `.entity_id`, `.domain` and `.unique_id`. An entity is backed only by a
+    descriptor with its unique_id on its own platform: the registry keys
+    entities by platform as well, so a datapoint that moved platform — an
+    empty one is a text sensor, and becomes a binary sensor once it reads
+    On/Off — gets a new entity and leaves the old one behind, never updated.
+    """
+    backed = {(d["component"], datapoint_uid(entry_id, d["pid"])) for d in descriptors}
+    return [r.entity_id for r in registry_entries if (r.domain, r.unique_id) not in backed]

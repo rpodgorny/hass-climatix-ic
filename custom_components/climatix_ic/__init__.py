@@ -20,6 +20,7 @@ from .const import (
     DOMAIN,
     LOGGER,
     datapoint_uid,
+    vanished_entity_ids,
 )
 from .coordinator import ClimatixCoordinator
 
@@ -111,11 +112,11 @@ async def async_setup_entry(hass: HomeAssistant, entry: ClimatixConfigEntry) -> 
     # Snapshot before the platforms create anything: the cleanup below must
     # never touch entities that already existed — their registry state is the
     # user's curation, however it got there.
-    before = {
-        e.unique_id: e.entity_id
+    before = [
+        e
         for e in er.async_entries_for_config_entry(registry, entry.entry_id)
         if e.unique_id
-    }
+    ]
     await hass.config_entries.async_forward_entry_setups(entry, PLATFORMS)
     # The platforms waited for their entity-add tasks, so the registry now
     # knows every entity of this entry, and its device.
@@ -132,12 +133,13 @@ async def async_setup_entry(hass: HomeAssistant, entry: ClimatixConfigEntry) -> 
 def _apply_predisable(
     registry: er.EntityRegistry,
     entry: ClimatixConfigEntry,
-    before: dict[str, str],
+    before: list[er.RegistryEntry],
     empty: set[int] | None,
 ) -> None:
     """Disable the entities of datapoints that read no value.
 
-    Only entities this setup just created (not in `before`) and only while
+    Only entities this setup just created (not in `before`, the entities that
+    existed before it) and only while
     they are enabled — an existing entity's registry state is the user's
     choice and is never overridden. A read error never gets here: the sweep
     pre-disables only datapoints that read successfully and returned nothing.
@@ -147,27 +149,26 @@ def _apply_predisable(
     if not empty:
         return
     empty_uids = {datapoint_uid(entry.entry_id, pid) for pid in empty}
+    existed = {e.entity_id for e in before}
     for reg in er.async_entries_for_config_entry(registry, entry.entry_id):
-        if reg.unique_id in empty_uids and reg.unique_id not in before and not reg.disabled_by:
+        if reg.unique_id in empty_uids and reg.entity_id not in existed and not reg.disabled_by:
             registry.async_update_entity(reg.entity_id, disabled_by=RegistryEntryDisabler.INTEGRATION)
 
 
 def _remove_vanished(
     registry: er.EntityRegistry,
     entry: ClimatixConfigEntry,
-    before: dict[str, str],
+    before: list[er.RegistryEntry],
     descriptors: list[dict],
 ) -> None:
-    """Drop registry entries for datapoints that left the plant.
+    """Drop registry entries for datapoints that left the plant or their platform.
 
     Only ever after a sweep — the fresh catalog is authoritative then. A
     restart loads the persisted catalog without sweeping and removes nothing;
     the resync point is reconfigure, not the restart.
     """
-    current = {datapoint_uid(entry.entry_id, d["pid"]) for d in descriptors}
-    for uid, entity_id in before.items():
-        if uid not in current:
-            registry.async_remove(entity_id)
+    for entity_id in vanished_entity_ids(descriptors, entry.entry_id, before):
+        registry.async_remove(entity_id)
 
 
 async def async_unload_entry(hass: HomeAssistant, entry: ClimatixConfigEntry) -> bool:
