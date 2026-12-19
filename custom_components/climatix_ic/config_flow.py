@@ -41,6 +41,9 @@ from .const import (
 # few seconds is as often as anyone reads it.
 _PROGRESS_REFRESH_INTERVAL = 3.0
 
+# The entry data keys a credentials form fills in.
+_CREDENTIAL_KEYS = [CONF_USERNAME, CONF_PASSWORD, CONF_TOTP_SECRET]
+
 USER_SCHEMA = vol.Schema(
     {
         vol.Required(CONF_USERNAME): str,
@@ -159,9 +162,9 @@ class ClimatixConfigFlow(ConfigFlow, domain=DOMAIN):
         # The first call arrives with no input (the dialog just opened);
         # a non-empty dict is a resubmission of the credentials form.
         if user_input:
-            creds = {key: user_input[key] for key in (CONF_USERNAME, CONF_PASSWORD, CONF_TOTP_SECRET)}
+            creds = {key: user_input[key] for key in _CREDENTIAL_KEYS}
         else:
-            creds = {key: entry.data[key] for key in (CONF_USERNAME, CONF_PASSWORD, CONF_TOTP_SECRET)}
+            creds = {key: entry.data[key] for key in _CREDENTIAL_KEYS}
         client = ClimatixClient(
             creds[CONF_USERNAME],
             creds[CONF_PASSWORD],

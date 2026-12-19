@@ -117,7 +117,7 @@ def describe(caption: str, value: str | None, unit: str) -> dict:
             "temperature": unit == "°C",
             "numeric": True,
         }
-    if value in ("On", "Off"):
+    if value in {"On", "Off"}:
         return {"component": "binary_sensor"}
     return {"component": "sensor", "numeric": False}  # enum / status text
 
@@ -381,7 +381,7 @@ class ClimatixClient:
         """(value, unit). value is a stripped string, or None when there is no reading."""
         d = await self._ajax("getDp", plantItemId=pid)
         v = d.get("value", "").strip()
-        return (None if v in ("----", "---", "") else v), d.get("unit", "")
+        return (None if v in {"----", "---", ""} else v), d.get("unit", "")
 
     # --- high level --------------------------------------------------------
 
@@ -432,7 +432,7 @@ class ClimatixClient:
                 if not isinstance(e, dict):
                     continue
                 raw = e.get("PlantItemId")
-                if raw in (None, "", 0, "0"):
+                if raw in {None, "", 0, "0"}:
                     continue  # separator entry
                 pid = _pid(raw)
                 caption = str(e.get("Txt") or e.get("TxtShort") or "").strip()

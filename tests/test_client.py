@@ -239,7 +239,7 @@ def test_describe_routes_by_unit_then_by_value():
     assert pct["numeric"] is True
     assert pct["temperature"] is False
 
-    for state in ("On", "Off"):
+    for state in ["On", "Off"]:
         assert client.describe("Pump", state, "") == {"component": "binary_sensor"}
 
     text = client.describe("Mode", "Comfort", "")
@@ -313,7 +313,7 @@ def test_no_reading_sentinels_become_none():
     Passed through as a string they would land in HA as the literal "----",
     which for a numeric sensor is an unparseable state rather than "unknown".
     """
-    for blank in ("----", "---", "", "  "):
+    for blank in ["----", "---", "", "  "]:
         c = _client_with(lambda service, _blank=blank, **kw: {"value": _blank, "unit": ""})
         assert asyncio.run(c.get_dp(1)) == (None, ""), blank
     c = _client_with(lambda service, **kw: {"value": " 21.5 ", "unit": "°C"})
@@ -848,7 +848,7 @@ def test_dialog_counts_keep_an_existing_entitys_state_on_reconfigure():
     """Pre-disable touches only new entities, so the dialog must not announce
     it for existing ones: an empty datapoint the user enabled stays enabled,
     and one with a reading the user disabled stays disabled."""
-    descs = [{"pid": p, "component": "sensor"} for p in (1, 2, 3)]
+    descs = [{"pid": p, "component": "sensor"} for p in [1, 2, 3]]
     regs = [
         _counted("sensor.a", "e1_1", None),    # empty, but the user enabled it
         _counted("sensor.b", "e1_2", "user"),  # has a reading, user disabled it
@@ -868,7 +868,7 @@ def test_dialog_counts_treat_a_datapoint_on_a_new_platform_as_new():
 def test_dialog_counts_do_not_promise_a_retry_for_a_disabled_datapoint():
     """Polling skips disabled entities, so a failed datapoint whose entity
     stays disabled is not among those that will be retried."""
-    descs = [{"pid": p, "component": "sensor"} for p in (1, 2)]
+    descs = [{"pid": p, "component": "sensor"} for p in [1, 2]]
     regs = [_counted("sensor.a", "e1_1", "user")]
     assert const.dialog_counts(descs, set(), {1, 2}, "e1", regs) == (2, 1, 1, 1)
 
