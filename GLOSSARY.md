@@ -69,7 +69,7 @@ integration exposes until the next Setup.
 
 **Resync**:
 Re-deriving the catalog from the plant. Happens only inside a Setup
-(reconfigure), never at Startup.
+(reconfigure), never at Startup. Always of the entry's own plant.
 
 **Entity set**:
 The entities the integration exposes for a plant. Only Setup adds to it;

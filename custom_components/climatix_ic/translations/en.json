@@ -64,7 +64,8 @@
     "error": {
       "invalid_auth": "Invalid email, password or TOTP secret.",
       "cannot_connect": "Could not reach Climatix IC.",
-      "no_plants": "This account has no plants assigned."
+      "no_plants": "This account has no plants assigned.",
+      "plant_not_found": "This account has no access to the plant this entry is set up for."
     },
     "abort": {
       "already_configured": "This plant is already configured.",

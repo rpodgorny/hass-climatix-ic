@@ -136,11 +136,17 @@ class ClimatixConfigFlow(ConfigFlow, domain=DOMAIN):
         return self.async_show_form(step_id="reauth_confirm", data_schema=USER_SCHEMA, errors=errors)
 
     async def async_step_reconfigure(self, user_input: dict[str, Any] | None = None) -> ConfigFlowResult:
-        """Re-run plant selection and discovery with the saved credentials.
+        """Re-run discovery of the entry's plant with the saved credentials.
 
         Started from the entry's menu (source reconfigure). The saved
         credentials log in again and the plant list is fetched; if they no
         longer work, the credentials form is shown, like reauth.
+
+        A reconfigure keeps the entry's plant — there is no plant step. A
+        resync never removes entities (ADR 0006), so pointing the entry at
+        another plant would leave every entity of the old one behind; a
+        different plant is a new entry. Credentials that cannot see the
+        entry's plant land back on the credentials form.
         """
         entry = self._get_reconfigure_entry()
         errors = self._take_errors()
@@ -173,16 +179,15 @@ class ClimatixConfigFlow(ConfigFlow, domain=DOMAIN):
             LOGGER.exception("Climatix IC reconfigure failed")
             errors["base"] = "cannot_connect"
         else:
-            if not plants:
-                errors["base"] = "no_plants"
+            plant = next(
+                (p for p in plants if p["id"] == entry.data[CONF_PLANT_ID]), None
+            )
+            if plant is None:
+                errors["base"] = "plant_not_found"
             else:
                 self._client = client
                 self._creds = creds
-                self._plants = plants
-                # Always show the plant step: the user is choosing which
-                # plant this entry points at, and auto-picking the first
-                # could silently switch plants if the account changed.
-                return await self.async_step_plant()
+                return await self._start_discover(plant)
         return self.async_show_form(
             step_id="reconfigure", data_schema=USER_SCHEMA, errors=errors
         )
@@ -201,15 +206,11 @@ class ClimatixConfigFlow(ConfigFlow, domain=DOMAIN):
 
         The unique_id check comes first on purpose: an already-configured
         plant should abort in a moment, not after a full sweep of reading.
-        Reconfiguring skips the check for the entry's own plant — the check
-        would find that entry and abort — but still catches a plant another
-        entry already uses.
+        Reconfiguring skips the check: its plant is always the entry's own,
+        and the check would find that entry and abort.
         """
         await self.async_set_unique_id(plant["id"])
-        if not (
-            self.source == SOURCE_RECONFIGURE
-            and self._get_reconfigure_entry().unique_id == plant["id"]
-        ):
+        if self.source != SOURCE_RECONFIGURE:
             self._abort_if_unique_id_configured()
         # The flow's client was built before the plant was known, and the
         # RemoteWeb session the sweep reads through is opened per plant.
@@ -298,9 +299,8 @@ class ClimatixConfigFlow(ConfigFlow, domain=DOMAIN):
             # reconfigured entry does not sweep the plant a second time.
             return self.async_update_reload_and_abort(
                 self._get_reconfigure_entry(),
-                unique_id=self._plant["id"],
                 title=self._plant["name"],
-                data_updates={**self._creds, CONF_PLANT_ID: self._plant["id"]},
+                data_updates=self._creds,
             )
         return await self._create(self._plant, result)
 

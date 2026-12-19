@@ -17,3 +17,6 @@ to the entity set; nothing but the user removes from it.
   its history.
 - A datapoint that changes platform gets a new entity; the old one is left
   behind unbacked, so its history is split across the two.
+- A reconfigure keeps the entry's plant. Pointing an entry at another plant
+  would leave every entity of the old one behind; a different plant is a new
+  entry.
