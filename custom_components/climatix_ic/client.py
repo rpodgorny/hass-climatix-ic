@@ -36,7 +36,7 @@ from typing import NamedTuple
 import aiohttp
 import yarl
 
-from .const import assign_names
+from .const import LOGGER, assign_names
 
 WWW = "https://www.climatixic.com"
 B2C = "https://login.climatixic.com"
@@ -314,8 +314,8 @@ class ClimatixClient:
                 ) as r:
                     d = await r.json(content_type=None)
                 name = d.get("name") or pid
-            except Exception:  # name is cosmetic; fall back to id
-                pass
+            except Exception as e:  # noqa: BLE001 - the name is cosmetic; fall back to the id
+                LOGGER.debug("Could not fetch the name of plant %s: %r", pid, e)
             plants.append({"id": pid, "name": name})
         return plants
 
@@ -507,27 +507,30 @@ class ClimatixClient:
             r = queue.pop(0)
             pid = r["pid"]
             value, unit, ok = None, "", False
+            # What ended this attempt, kept so a failure is logged with its
+            # cause instead of only counted.
+            error: Exception | None = None
             recoveries = 0
-            while not ok:
+            while not ok and error is None:
                 try:
                     value, unit = await self.get_dp(pid)
                     ok = True
-                except SessionExpired:
+                except SessionExpired as expired:
                     # Re-login recovers the session without spending an
                     # attempt; a datapoint that keeps expiring is counted as
                     # failing rather than looped on forever.
                     recoveries += 1
                     if recoveries > 2:
-                        attempts[pid] = attempts.get(pid, 0) + 1
-                        break
+                        error = expired
+                        continue
                     try:
                         await self._relogin()
-                    except Exception:
-                        attempts[pid] = attempts.get(pid, 0) + 1
-                        break
-                except Exception:
-                    attempts[pid] = attempts.get(pid, 0) + 1
-                    break
+                    except Exception as e:  # noqa: BLE001 - counted and logged below
+                        error = e
+                except Exception as e:  # noqa: BLE001 - counted and logged below
+                    error = e
+            if error is not None:
+                attempts[pid] = attempts.get(pid, 0) + 1
             if ok:
                 self._discovered_values[pid] = value
                 done += 1
@@ -536,7 +539,12 @@ class ClimatixClient:
                 descriptors.append(_descriptor(r, describe(r["caption"], value, unit)))
                 if value is None:
                     empty.add(pid)
-            elif attempts.get(pid, 0) >= SWEEP_MAX_ATTEMPTS:
+            elif attempts[pid] >= SWEEP_MAX_ATTEMPTS:
+                LOGGER.warning(
+                    "Datapoint %s failed to read %d times; polling will retry "
+                    "it. Last error: %r",
+                    pid, attempts[pid], error,
+                )
                 failed.add(pid)
                 # The datapoint stays visible: an enabled, unknown entity that
                 # polling retries (the tree tier's jump queue), never a missing
@@ -547,6 +555,10 @@ class ClimatixClient:
                 if on_progress is not None:
                     on_progress(done, total)
             else:
+                LOGGER.debug(
+                    "Datapoint %s failed to read (attempt %d of %d), re-queued: %r",
+                    pid, attempts[pid], SWEEP_MAX_ATTEMPTS, error,
+                )
                 queue.append(r)  # re-queue to the back; the fuse is per pid
         return SweepResult(descriptors, empty, failed)
 
@@ -574,8 +586,10 @@ class ClimatixClient:
                             out[pid] = (await self.get_dp(pid))[0]
                         except SessionExpired:
                             raise
-                        except Exception:
-                            continue  # per-datapoint tolerance; see docstring
+                        except Exception as e:  # noqa: BLE001 - per-datapoint tolerance; see docstring
+                            # Debug, not warning: a dead datapoint would
+                            # otherwise warn on every poll.
+                            LOGGER.debug("Datapoint %s failed to read: %r", pid, e)
                 return out
             except SessionExpired:
                 await self._relogin()

@@ -15,7 +15,9 @@ coordinator then logs in seconds later.
 from __future__ import annotations
 
 import asyncio
+import contextlib
 import importlib.util
+import logging
 import sys
 import types
 from pathlib import Path
@@ -331,6 +333,37 @@ def test_read_values_skips_datapoints_whose_read_fails():
     assert values == {2: "5"}, "the failed datapoint must be omitted, not None"
 
 
+@contextlib.contextmanager
+def _logged():
+    """The integration's log records emitted inside the block, any level."""
+    records = []
+    handler = logging.Handler(logging.DEBUG)
+    handler.emit = records.append
+    level = const.LOGGER.level
+    const.LOGGER.addHandler(handler)
+    const.LOGGER.setLevel(logging.DEBUG)
+    try:
+        yield records
+    finally:
+        const.LOGGER.removeHandler(handler)
+        const.LOGGER.setLevel(level)
+
+
+def test_read_values_logs_why_a_datapoint_read_failed():
+    """A skipped read is tolerated, not hidden: the log names the datapoint
+    and the cause, at debug so a dead datapoint does not warn on every poll."""
+    def ajax(service, **params):
+        if params["plantItemId"] == 1:
+            raise RuntimeError("blip")
+        return {"value": "5", "unit": ""}
+
+    c = _client_with(ajax)
+    with _logged() as records:
+        asyncio.run(c.read_values([{"pid": 1}, {"pid": 2}]))
+    assert [(r.levelno, r.args[0]) for r in records] == [(logging.DEBUG, 1)]
+    assert "blip" in records[0].getMessage()
+
+
 def test_read_values_relogs_in_once_then_gives_up():
     """A stale session must be recovered from exactly once, not looped on."""
     calls = []
@@ -519,6 +552,31 @@ def test_sweep_retry_fuse_fail_forever():
     assert [d["pid"] for d in result.descriptors] == [6]
     assert result.descriptors[0]["component"] == "sensor"
     assert result.descriptors[0]["numeric"] is False
+
+
+def test_sweep_logs_why_a_datapoint_fused_out():
+    """A datapoint that ends up failed says so once, as a warning naming the
+    datapoint and the last error; the attempts before it are debug."""
+    def ajax(service, **params):
+        if service == "getDiagramPage":
+            return {"DIE_Dp_Ary": []}
+        if service == "getMenuAndDataPointList":
+            return _tree_frame(dps=[{"PlantItemId": 6, "Txt": "Dead"}])
+        raise RuntimeError("down")
+
+    c = _client_with(ajax)
+
+    async def _entry():
+        return "1"
+
+    c._entry_page_id = _entry
+    with _logged() as records:
+        asyncio.run(c.sweep())
+    warnings = [r for r in records if r.levelno == logging.WARNING]
+    assert len(warnings) == 1
+    assert "6" in warnings[0].getMessage() and "down" in warnings[0].getMessage()
+    debugs = [r for r in records if r.levelno == logging.DEBUG]
+    assert len(debugs) == client.SWEEP_MAX_ATTEMPTS - 1
 
 
 def test_sweep_session_expiry_relogs_and_continues():
