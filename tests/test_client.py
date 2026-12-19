@@ -789,10 +789,10 @@ def _desc(pid, tier):
 
 def test_poll_read_set_reads_overview_every_poll_and_slices_the_tree():
     active = [_desc(1, "overview")] + [_desc(p, "tree") for p in range(2, 12)]
-    read, cursor = const.poll_read_set(active, 0, [], 8, False)
+    read, cursor = const.poll_read_set(active, 0, [], 8, const.Poll.SLICE)
     assert [d["pid"] for d in read] == [1, 2, 3, 4, 5, 6, 7, 8, 9]
     assert cursor == 8
-    read2, cursor2 = const.poll_read_set(active, cursor, [], 8, False)
+    read2, cursor2 = const.poll_read_set(active, cursor, [], 8, const.Poll.SLICE)
     assert [d["pid"] for d in read2] == [1, 10, 11, 2, 3, 4, 5, 6, 7]
     assert cursor2 == 6
 
@@ -802,27 +802,58 @@ def test_poll_read_set_catch_up_reads_the_whole_tree():
     whole tree tier in one go — not just the next slice. The tree must be
     wider than the slice for the two to be distinguishable."""
     active = [_desc(1, "overview")] + [_desc(p, "tree") for p in range(2, 12)]  # 10 tree
-    read, _ = const.poll_read_set(active, 0, [], 8, True)
+    read, _ = const.poll_read_set(active, 0, [], 8, const.Poll.CATCH_UP)
     assert [d["pid"] for d in read] == [1] + list(range(2, 12))
+
+
+def test_poll_read_set_startup_first_read_is_the_overview_tier_only():
+    """The read Startup blocks on stays fast: no tree datapoint, not even a
+    retry, and the slice cursor does not move."""
+    active = [_desc(1, "overview")] + [_desc(p, "tree") for p in range(2, 12)]
+    read, cursor = const.poll_read_set(active, 4, [3], 8, const.Poll.OVERVIEW)
+    assert [d["pid"] for d in read] == [1]
+    assert cursor == 4
+
+
+def test_first_poll_after_a_setup_hands_over_the_sweeps_values():
+    assert const.poll_kind(polls=0, catch_up_pending=False) is const.Poll.HANDOVER
+
+
+def test_first_poll_of_a_startup_reads_the_overview_tier():
+    assert const.poll_kind(polls=0, catch_up_pending=True) is const.Poll.OVERVIEW
+
+
+def test_poll_after_a_startups_first_read_is_the_catch_up():
+    assert const.poll_kind(polls=1, catch_up_pending=True) is const.Poll.CATCH_UP
+
+
+def test_catch_up_stays_due_until_one_succeeds():
+    """A failed catch-up leaves it pending, so later polls try it again."""
+    assert const.poll_kind(polls=3, catch_up_pending=True) is const.Poll.CATCH_UP
+
+
+def test_every_other_poll_reads_a_slice():
+    assert const.poll_kind(polls=1, catch_up_pending=False) is const.Poll.SLICE
+    assert const.poll_kind(polls=7, catch_up_pending=False) is const.Poll.SLICE
 
 
 def test_poll_read_set_retry_jumps_the_queue():
     """A tree datapoint that never read successfully is read in the next
     poll, ahead of the slice."""
     active = [_desc(1, "overview"), _desc(2, "tree"), _desc(3, "tree")]
-    read, _ = const.poll_read_set(active, 0, [3], 8, False)
+    read, _ = const.poll_read_set(active, 0, [3], 8, const.Poll.SLICE)
     assert [d["pid"] for d in read] == [1, 3, 2]
 
 
 def test_poll_read_set_ignores_retry_pids_off_the_tree():
     active = [_desc(1, "overview"), _desc(2, "tree")]
-    read, _ = const.poll_read_set(active, 0, [99], 8, False)
+    read, _ = const.poll_read_set(active, 0, [99], 8, const.Poll.SLICE)
     assert [d["pid"] for d in read] == [1, 2]
 
 
 def test_poll_read_set_empty_tree():
     active = [_desc(1, "overview")]
-    read, cursor = const.poll_read_set(active, 0, [], 8, False)
+    read, cursor = const.poll_read_set(active, 0, [], 8, const.Poll.SLICE)
     assert [d["pid"] for d in read] == [1]
     assert cursor == 0
 

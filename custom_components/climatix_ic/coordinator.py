@@ -21,7 +21,9 @@ from .const import (
     DOMAIN,
     LOGGER,
     TREE_SLICE_WIDTH,
+    Poll,
     active_descriptors,
+    poll_kind,
     poll_read_set,
 )
 
@@ -102,38 +104,25 @@ class ClimatixCoordinator(DataUpdateCoordinator[dict]):
 
     async def _async_update_data(self) -> dict:
         try:
-            # First refresh after a Setup, on the descriptors its sweep just
-            # produced: the sweep cache holds every value, so hand
-            # them all to the entities (they are born with values) and give the
-            # sweep's fused-out datapoints one more read. No catch-up is
-            # scheduled on this path — the cache is complete — which is what
-            # `not self._catch_up` identifies.
-            if not self._catch_up and self._polls == 0:
+            kind = poll_kind(self._polls, self._catch_up)
+            if kind is Poll.HANDOVER:
+                # The sweep cache holds every value, so hand them all to the
+                # entities (they are born with values) and give the sweep's
+                # fused-out datapoints one more read.
                 values = await self.client.read_values(self.descriptors)
                 data = dict(self.data or {})
                 data.update(values)
                 self._polls += 1
                 return data
             active = self._active(self.descriptors)
-            catch_up = self._catch_up and self._polls >= 1
-            if self._catch_up and not catch_up:
-                # First refresh of a Startup: the blocking read stays
-                # overview-tier-only — fast, and bad credentials still fail
-                # the entry load. The next poll is the catch-up that refreshes
-                # the tree tier in the background; the entry load requests it
-                # as soon as the entities exist.
-                read_set = [d for d in active if d["tier"] == "overview"]
-            else:
-                # The catch-up fires on the poll after the blocking first read,
-                # so Startup stays fast and the catch-up runs in the background.
-                read_set, self._cursor = poll_read_set(
-                    active, self._cursor, self._retry_pids, TREE_SLICE_WIDTH, catch_up
-                )
+            read_set, self._cursor = poll_read_set(
+                active, self._cursor, self._retry_pids, TREE_SLICE_WIDTH, kind
+            )
             values = await self.client.read_values(read_set)
             # The catch-up is spent only once the read it covers succeeded: a
             # session-level failure must not burn it, or the tree tier sits
             # behind stale values for a full slice cycle.
-            if catch_up:
+            if kind is Poll.CATCH_UP:
                 self._catch_up = False
             # Stale beats unknown: datapoints outside this read set — and ones
             # whose read failed — keep the value the last poll produced.

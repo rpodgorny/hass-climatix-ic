@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import enum
 import logging
 import re
 from collections import Counter
@@ -141,26 +142,63 @@ def assign_names(rows: list[dict]) -> None:
             r["name"] = f"{cap} ({r['pid']})"
 
 
+class Poll(enum.Enum):
+    """What one poll reads."""
+
+    # The first poll after a Setup: the sweep just read every value, so they
+    # are handed to the entities as they are.
+    HANDOVER = "handover"
+    # The first poll of a Startup, the one the entry load blocks on: the
+    # overview tier only, so it is fast and bad credentials still fail the
+    # load.
+    OVERVIEW = "overview"
+    # The poll after that: the whole tree tier once, so no entity waits a
+    # full slice cycle for its first value (ADR 0002).
+    CATCH_UP = "catch_up"
+    # Every other poll: the overview tier and a rotating slice of the tree
+    # tier (ADR 0003).
+    SLICE = "slice"
+
+
+def poll_kind(polls: int, catch_up_pending: bool) -> Poll:
+    """Which kind of poll comes next.
+
+    `polls` counts the polls that succeeded so far. `catch_up_pending` is
+    set by a Startup and cleared once a catch-up poll succeeds, so a failed
+    catch-up is tried again instead of leaving the tree tier stale for a
+    whole slice cycle.
+    """
+    if polls == 0:
+        return Poll.OVERVIEW if catch_up_pending else Poll.HANDOVER
+    return Poll.CATCH_UP if catch_up_pending else Poll.SLICE
+
+
 def poll_read_set(
     active: list[dict],
     cursor: int,
     retry_pids: list[int],
     width: int,
-    catch_up: bool,
+    kind: Poll,
 ) -> tuple[list[dict], int]:
-    """The descriptors this poll reads, and the tree cursor to keep.
+    """The descriptors a poll of `kind` reads, and the tree cursor to keep.
 
     The overview tier is read every poll; the tree tier in a rotating slice of
-    `width`, or the whole tier on a catch-up poll — the one right after a
-    Startup loaded the persisted catalog, so the tree never sits behind a
-    wall of "unknown" for a full slice cycle. Datapoints in `retry_pids`
-    (tree tier, never read successfully) jump the slice until they have read
-    once. Computing the read set per poll is what keeps the cadence a
-    per-datapoint property — the seam the adaptive backoff layers onto.
+    `width`, the whole tier on a catch-up poll, and not at all on a Startup's
+    first read. Datapoints in `retry_pids` (tree tier, never read
+    successfully) jump the slice until they have read once. Computing the
+    read set per poll is what keeps the cadence a per-datapoint property —
+    the seam the adaptive backoff layers onto.
+
+    A handover poll has no read set: it takes the sweep's values for every
+    descriptor, active or not.
     """
+    if kind is Poll.HANDOVER:
+        raise ValueError("a handover poll reads the sweep's cache, not a read set")
     overview = [d for d in active if d["tier"] == "overview"]
+    if kind is Poll.OVERVIEW:
+        return overview, cursor
     tree = [d for d in active if d["tier"] == "tree"]
-    if catch_up:
+    if kind is Poll.CATCH_UP:
         return overview + tree, cursor
     retry_set = set(retry_pids)
     retry = [d for d in tree if d["pid"] in retry_set]
