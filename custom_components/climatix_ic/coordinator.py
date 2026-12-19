@@ -86,7 +86,8 @@ class ClimatixCoordinator(DataUpdateCoordinator[dict]):
                 # First refresh after a restart on a persisted catalog: the
                 # blocking read stays overview-tier-only — fast, and bad
                 # credentials still surface as a setup error. The next poll is
-                # the catch-up that refreshes the tree tier in the background.
+                # the catch-up that refreshes the tree tier in the background;
+                # the entry setup requests it as soon as the entities exist.
                 read_set = [d for d in active if d["tier"] == "overview"]
             else:
                 # The catch-up fires on the poll after the blocking first read,

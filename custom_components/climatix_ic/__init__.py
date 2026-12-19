@@ -126,6 +126,16 @@ async def async_setup_entry(hass: HomeAssistant, entry: ClimatixConfigEntry) -> 
         # changes nothing.
         _apply_predisable(registry, entry, before, empty)
         _warn_unbacked(entry, before, coordinator.descriptors)
+    if catch_up:
+        # The first refresh above read the overview tier only. Ask for the
+        # catch-up poll now instead of leaving it to the scan interval, or
+        # the tree tier's entities sit at "unknown" for a whole interval
+        # before the read even starts (ADR 0002). A background task: the read
+        # takes minutes and must not hold up Home Assistant's startup; it is
+        # cancelled if the entry unloads first.
+        entry.async_create_background_task(
+            hass, coordinator.async_refresh(), "climatix_ic catch-up poll"
+        )
     return True
 
 
