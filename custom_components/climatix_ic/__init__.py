@@ -15,8 +15,8 @@ from .const import (
     DEFAULT_SCAN_INTERVAL,
     DOMAIN,
     LOGGER,
-    datapoint_uid,
     entity_key,
+    predisable_entity_ids,
     unbacked_entity_ids,
 )
 from .coordinator import ClimatixCoordinator, client_from
@@ -108,7 +108,7 @@ async def async_setup_entry(hass: HomeAssistant, entry: ClimatixConfigEntry) -> 
     if swept:
         # This load follows a Setup: apply what its sweep found. A Startup
         # never reaches here — it reads the catalog and changes nothing.
-        _apply_predisable(registry, entry, before, empty)
+        _apply_predisable(registry, entry, before, coordinator.descriptors, empty)
         _warn_unbacked(entry, before, coordinator.descriptors)
     if catch_up:
         # The first refresh above read the overview tier only. Ask for the
@@ -127,25 +127,18 @@ def _apply_predisable(
     registry: er.EntityRegistry,
     entry: ClimatixConfigEntry,
     before: list[er.RegistryEntry],
-    empty: set[int] | None,
+    descriptors: list[dict],
+    empty: set[int],
 ) -> None:
-    """Disable the entities of datapoints that read no value.
+    """Disable the new entities of datapoints that read no value.
 
-    Only entities this Setup just created (not in `before`, the entities
-    that existed before it) and only while they are enabled — an existing
-    entity's registry state is the user's choice and is never overridden. A
-    read error never gets here: the sweep pre-disables only datapoints that
-    read successfully and returned nothing.
-    Re-enabling is the user's from the standard entity UI; it reloads the
-    entry, and the datapoint rides the slow tier like any other.
+    Which ones is const.predisable_entity_ids' call. Re-enabling is the
+    user's from the standard entity UI; it reloads the entry, and the
+    datapoint rides the slow tier like any other.
     """
-    if not empty:
-        return
-    empty_uids = {datapoint_uid(entry.entry_id, pid) for pid in empty}
-    existed = {e.entity_id for e in before}
-    for reg in er.async_entries_for_config_entry(registry, entry.entry_id):
-        if reg.unique_id in empty_uids and reg.entity_id not in existed and not reg.disabled_by:
-            registry.async_update_entity(reg.entity_id, disabled_by=RegistryEntryDisabler.INTEGRATION)
+    now = er.async_entries_for_config_entry(registry, entry.entry_id)
+    for entity_id in predisable_entity_ids(descriptors, empty, entry.entry_id, now, before):
+        registry.async_update_entity(entity_id, disabled_by=RegistryEntryDisabler.INTEGRATION)
 
 
 def _warn_unbacked(

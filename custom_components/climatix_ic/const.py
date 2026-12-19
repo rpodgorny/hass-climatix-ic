@@ -231,6 +231,35 @@ def active_descriptors(
     return [d for d in descriptors if entity_key(entry_id, d) in enabled]
 
 
+def predisable_entity_ids(
+    descriptors: list[dict],
+    empty: set[int],
+    entry_id: str,
+    registry_entries: Iterable,
+    before: Iterable,
+) -> list[str]:
+    """The entity ids a Setup pre-disables: new entities of empty datapoints.
+
+    `registry_entries` are the entry's entities once the platforms created
+    theirs, `before` the ones that existed before that; both are iterables of
+    entity-registry entries exposing `.entity_id`, `.domain`, `.unique_id` and
+    `.disabled_by`. Only an entity this Setup just created is pre-disabled,
+    and only while it is enabled — an existing entity's registry state is the
+    user's choice and is never overridden (ADR 0004). A read error never gets
+    here: `empty` holds only datapoints that read successfully and returned
+    nothing.
+    """
+    empty_keys = {entity_key(entry_id, d) for d in descriptors if d["pid"] in empty}
+    existed = {r.entity_id for r in before}
+    return [
+        r.entity_id
+        for r in registry_entries
+        if (r.domain, r.unique_id) in empty_keys
+        and r.entity_id not in existed
+        and not r.disabled_by
+    ]
+
+
 def unbacked_entity_ids(
     descriptors: list[dict], entry_id: str, registry_entries: Iterable
 ) -> list[str]:
