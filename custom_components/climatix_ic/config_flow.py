@@ -363,7 +363,7 @@ class ClimatixConfigFlow(ConfigFlow, domain=DOMAIN):
 
     def _on_progress(self, done: int, total: int) -> None:
         """Note the sweep's position and re-render the dialog, at most every
-        few seconds. discover() is async, so this runs on the event loop —
+        few seconds. client.sweep is async, so this runs on the event loop —
         no thread hop needed, unlike a scan that runs in an executor."""
         self._done, self._total = done, total
         now = self.hass.loop.time()

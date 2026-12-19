@@ -115,7 +115,7 @@ quirk); `plantItemIds=…` returns empty.
 - **Duplicate captions with different pids are common** (test plant: two
   "Boiler temp setpoint" reading 0.0 vs 28.0 °C; two "Pump speed" 0 vs 98 %;
   "Status heating circuit 1" as both pid 824 and 1046). Entity naming must
-  disambiguate — `discover()` already appends `(pid)` for repeated captions.
+  disambiguate — `assign_names()` already appends `(pid)` for repeated captions.
 - **Absent bus sensors return the literal `"Device fault"`** (with a unit
   attached, e.g. `"Device fault °C"`). It is not special-cased in `get_dp`:
   because a unit arrives, `describe()` classifies it numeric and `float()`

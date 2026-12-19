@@ -212,7 +212,7 @@ class ClimatixClient:
         # re-login, so it cannot double as the "are we authenticated" flag the
         # way a requests.Session being None used to.
         self._authed = False
-        # Values discover() has already read, awaiting the next read_values().
+        # Values sweep() has already read, awaiting the next read_values().
         self._discovered_values: dict[int, str | None] = {}
 
     # --- login -------------------------------------------------------------
