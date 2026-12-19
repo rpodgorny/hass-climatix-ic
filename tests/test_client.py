@@ -817,9 +817,14 @@ def test_dialog_counts_do_not_promise_a_retry_for_a_disabled_datapoint():
 
 # --- selection (const.py: which datapoints to poll) ------------------------
 
-def _reg(unique_id, config_entry_id, disabled_by):
+def _dp(pid):
+    return {"pid": pid, "component": "sensor"}
+
+
+def _reg(unique_id, config_entry_id, disabled_by, domain="sensor"):
     return types.SimpleNamespace(
-        unique_id=unique_id, config_entry_id=config_entry_id, disabled_by=disabled_by
+        unique_id=unique_id, config_entry_id=config_entry_id,
+        disabled_by=disabled_by, domain=domain,
     )
 
 
@@ -833,23 +838,23 @@ def test_datapoint_uid_is_the_shared_format():
 def test_no_registry_entries_polls_nothing():
     """No registry entries means no entities exist — every datapoint is
     skipped, not polled (Decision 16: no entity, no reads)."""
-    d = [{"pid": 1}, {"pid": 2}]
+    d = [_dp(1), _dp(2)]
     assert const.active_descriptors(d, "e1", []) == []
 
 
 def test_disabled_datapoint_of_this_entry_is_skipped():
-    d = [{"pid": 1}, {"pid": 2}, {"pid": 3}]
+    d = [_dp(1), _dp(2), _dp(3)]
     regs = [
         _reg("e1_1", "e1", None),
         _reg("e1_2", "e1", object()),  # any truthy disabled_by counts
         _reg("e1_3", "e1", None),
     ]
-    assert const.active_descriptors(d, "e1", regs) == [{"pid": 1}, {"pid": 3}]
+    assert const.active_descriptors(d, "e1", regs) == [_dp(1), _dp(3)]
 
 
 def test_disabled_by_any_reason_is_skipped():
     """user, integration, device, area, config-entry: all truthy, all skipped."""
-    d = [{"pid": 1}, {"pid": 2}]
+    d = [_dp(1), _dp(2)]
     regs = [_reg("e1_1", "e1", "DisabledByUser"), _reg("e1_2", "e1", "DisabledByDevice")]
     assert const.active_descriptors(d, "e1", regs) == []
 
@@ -857,7 +862,7 @@ def test_disabled_by_any_reason_is_skipped():
 def test_other_config_entries_are_ignored():
     """A disabled entity from another config entry must not disable ours —
     even when its unique_id would collide with one of ours."""
-    d = [{"pid": 1}]
+    d = [_dp(1)]
     regs = [_reg("e1_1", "OTHER", "user"), _reg("e1_1", "e1", None)]
     assert const.active_descriptors(d, "e1", regs) == d
 
@@ -867,15 +872,27 @@ def test_datapoint_missing_from_registry_is_skipped():
     created because setup did not run — is not polled: no entity, no reads
     (Decision 16). Only a registry entry that exists and is enabled keeps a
     datapoint active."""
-    d = [{"pid": 1}, {"pid": 2}]
+    d = [_dp(1), _dp(2)]
     regs = [_reg("e1_1", "e1", None)]  # only pid 1 has an enabled entity
-    assert const.active_descriptors(d, "e1", regs) == [{"pid": 1}]
+    assert const.active_descriptors(d, "e1", regs) == [_dp(1)]
+
+
+def test_dead_entity_on_another_platform_does_not_keep_a_datapoint_polled():
+    """A datapoint that changed platform leaves its old entity behind, dead
+    but still enabled. Only the entity on the datapoint's own platform decides
+    whether it is polled."""
+    d = [{"pid": 1, "component": "binary_sensor"}]
+    regs = [
+        _reg("e1_1", "e1", None, domain="sensor"),
+        _reg("e1_1", "e1", "user", domain="binary_sensor"),
+    ]
+    assert const.active_descriptors(d, "e1", regs) == []
 
 
 def test_enabled_datapoint_with_none_disabled_by_is_kept():
-    d = [{"pid": 1}, {"pid": 2}]
+    d = [_dp(1), _dp(2)]
     regs = [_reg("e1_1", "e1", None), _reg("e1_2", "e1", "user")]
-    assert const.active_descriptors(d, "e1", regs) == [{"pid": 1}]
+    assert const.active_descriptors(d, "e1", regs) == [_dp(1)]
 
 
 # --- resync (const.py: which entities a sweep leaves behind) ---------------

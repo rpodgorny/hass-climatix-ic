@@ -20,6 +20,7 @@ from .const import (
     DOMAIN,
     LOGGER,
     datapoint_uid,
+    entity_key,
     vanished_entity_ids,
 )
 from .coordinator import ClimatixCoordinator
@@ -72,13 +73,11 @@ async def async_setup_entry(hass: HomeAssistant, entry: ClimatixConfigEntry) -> 
         # set is the catalog intersected with the registry — a datapoint whose
         # entity is gone is skipped, never recreated (Decision 16).
         existing = {
-            e.unique_id
+            (e.domain, e.unique_id)
             for e in er.async_entries_for_config_entry(registry, entry.entry_id)
-            if e.unique_id
         }
         descriptors = [
-            d for d in persisted
-            if datapoint_uid(entry.entry_id, d["pid"]) in existing
+            d for d in persisted if entity_key(entry.entry_id, d) in existing
         ]
         missing = len(persisted) - len(descriptors)
         if missing:

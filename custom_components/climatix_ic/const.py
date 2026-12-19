@@ -40,6 +40,16 @@ def datapoint_uid(entry_id: str, pid: int | str) -> str:
     return f"{entry_id}_{pid}"
 
 
+def entity_key(entry_id: str | None, descriptor: dict) -> tuple[str, str]:
+    """(platform, unique_id) of the entity that represents a datapoint.
+
+    The entity registry keys entities by platform as well as unique_id, so a
+    unique_id alone does not name one entity: a datapoint that changed
+    platform leaves its old entity behind under the same unique_id.
+    """
+    return descriptor["component"], datapoint_uid(entry_id, descriptor["pid"])
+
+
 def controller_device_id(plant_id: str, node: dict) -> str:
     """The HA device identifier of a controller device.
 
@@ -193,8 +203,7 @@ def dialog_counts(
     }
     disabled = set()
     for d in descriptors:
-        key = (d["component"], datapoint_uid(entry_id, d["pid"]))
-        if existing.get(key, d["pid"] in empty):
+        if existing.get(entity_key(entry_id, d), d["pid"] in empty):
             disabled.add(d["pid"])
     found = len(descriptors)
     return found, found - len(disabled), len(disabled), len(failed - disabled)
@@ -206,20 +215,20 @@ def active_descriptors(
     """The descriptors whose entity exists and is not disabled.
 
     `registry_entries` is any iterable of entity-registry entries exposing
-    `.unique_id`, `.config_entry_id` and `.disabled_by`. A datapoint is polled
-    only when its own entity — matched by unique_id and scoped to this config
-    entry — is present in the registry and enabled (Decision 16: no entity, no
-    reads). An entity the user deleted has no registry entry, so its datapoint
+    `.domain`, `.unique_id`, `.config_entry_id` and `.disabled_by`. A datapoint
+    is polled only when its own entity — matched by platform and unique_id and
+    scoped to this config entry — is present in the registry and enabled
+    (Decision 16: no entity, no reads). An entity the user deleted has no registry entry, so its datapoint
     stops being polled; `disabled_by` is truthy for user, integration, device,
     area and config-entry disabling alike, so anything disabled is skipped
     regardless of who disabled it — HA would not load such an entity anyway.
     """
     enabled = {
-        r.unique_id
+        (r.domain, r.unique_id)
         for r in registry_entries
         if r.config_entry_id == entry_id and not r.disabled_by
     }
-    return [d for d in descriptors if datapoint_uid(entry_id, d["pid"]) in enabled]
+    return [d for d in descriptors if entity_key(entry_id, d) in enabled]
 
 
 def vanished_entity_ids(
@@ -234,5 +243,5 @@ def vanished_entity_ids(
     empty one is a text sensor, and becomes a binary sensor once it reads
     On/Off — gets a new entity and leaves the old one behind, never updated.
     """
-    backed = {(d["component"], datapoint_uid(entry_id, d["pid"])) for d in descriptors}
+    backed = {entity_key(entry_id, d) for d in descriptors}
     return [r.entity_id for r in registry_entries if (r.domain, r.unique_id) not in backed]
