@@ -71,7 +71,7 @@ async def async_setup_entry(hass: HomeAssistant, entry: ClimatixConfigEntry) -> 
             return False
         # A restart reads the catalog; it never creates entities. The working
         # set is the catalog intersected with the registry — a datapoint whose
-        # entity is gone is skipped, never recreated (Decision 16).
+        # entity is gone is skipped, never recreated (ADR 0001).
         existing = {
             (e.domain, e.unique_id)
             for e in er.async_entries_for_config_entry(registry, entry.entry_id)

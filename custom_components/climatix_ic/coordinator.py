@@ -47,7 +47,7 @@ class ClimatixCoordinator(DataUpdateCoordinator[dict]):
         # when this setup is a provisioning sweep (fresh config or reconfigure),
         # False on a restart. Entities read it to decide whether to assert their
         # device display names — only a sweep may name a device, so a restart
-        # passes Undefined and leaves the registry untouched (Decision 16).
+        # passes Undefined and leaves the registry untouched (ADR 0001).
         self.swept = not catch_up
         self._cursor = 0
         self._polls = 0

@@ -51,7 +51,7 @@ class ClimatixEntity(CoordinatorEntity[ClimatixCoordinator]):
             # this setup is a provisioning sweep; on a restart the name stays
             # Undefined, so the device-registry re-resolution HA runs on every
             # entity add is a no-op: the controller and any user rename are left
-            # untouched (Decision 16: Startup only reads the registry).
+            # untouched (ADR 0001: Startup only reads the registry).
             self._attr_device_info = DeviceInfo(
                 identifiers={(DOMAIN, controller_device_id(plant_id, node))},
                 name=controller_device_name(node["name"]) if coordinator.swept else Undefined,

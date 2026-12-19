@@ -218,10 +218,11 @@ def active_descriptors(
     `.domain`, `.unique_id`, `.config_entry_id` and `.disabled_by`. A datapoint
     is polled only when its own entity — matched by platform and unique_id and
     scoped to this config entry — is present in the registry and enabled
-    (Decision 16: no entity, no reads). An entity the user deleted has no registry entry, so its datapoint
-    stops being polled; `disabled_by` is truthy for user, integration, device,
-    area and config-entry disabling alike, so anything disabled is skipped
-    regardless of who disabled it — HA would not load such an entity anyway.
+    (ADR 0001: no entity, no reads). An entity the user deleted has no
+    registry entry, so its datapoint stops being polled; `disabled_by` is
+    truthy for user, integration, device, area and config-entry disabling
+    alike, so anything disabled is skipped regardless of who disabled it — HA
+    would not load such an entity anyway.
     """
     enabled = {
         (r.domain, r.unique_id)

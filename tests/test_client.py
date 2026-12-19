@@ -837,7 +837,7 @@ def test_datapoint_uid_is_the_shared_format():
 
 def test_no_registry_entries_polls_nothing():
     """No registry entries means no entities exist — every datapoint is
-    skipped, not polled (Decision 16: no entity, no reads)."""
+    skipped, not polled (ADR 0001: no entity, no reads)."""
     d = [_dp(1), _dp(2)]
     assert const.active_descriptors(d, "e1", []) == []
 
@@ -870,7 +870,7 @@ def test_other_config_entries_are_ignored():
 def test_datapoint_missing_from_registry_is_skipped():
     """A datapoint whose entity is gone — deleted by the user, or never
     created because setup did not run — is not polled: no entity, no reads
-    (Decision 16). Only a registry entry that exists and is enabled keeps a
+    (ADR 0001). Only a registry entry that exists and is enabled keeps a
     datapoint active."""
     d = [_dp(1), _dp(2)]
     regs = [_reg("e1_1", "e1", None)]  # only pid 1 has an enabled entity
