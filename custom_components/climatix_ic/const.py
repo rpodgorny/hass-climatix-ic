@@ -231,7 +231,7 @@ def active_descriptors(
     return [d for d in descriptors if entity_key(entry_id, d) in enabled]
 
 
-def vanished_entity_ids(
+def unbacked_entity_ids(
     descriptors: list[dict], entry_id: str, registry_entries: Iterable
 ) -> list[str]:
     """The entity ids a sweep's catalog no longer backs.
@@ -242,6 +242,9 @@ def vanished_entity_ids(
     entities by platform as well, so a datapoint that moved platform — an
     empty one is a text sensor, and becomes a binary sensor once it reads
     On/Off — gets a new entity and leaves the old one behind, never updated.
+
+    Unbacked entities are reported, never removed: they may carry recorder
+    history, and deleting one is the user's call (ADR 0006).
     """
     backed = {entity_key(entry_id, d) for d in descriptors}
     return [r.entity_id for r in registry_entries if (r.domain, r.unique_id) not in backed]

@@ -55,8 +55,8 @@ Assistant registry object that represents a controller).
 
 **Setup**:
 The user-driven config flow — initial setup or reconfigure — that provisions
-the integration against the plant. The only moment the entity set is allowed
-to change.
+the integration against the plant. The only moment the integration adds to
+the entity set.
 
 **Startup**:
 The automatic loading of an already-existing entry — on Home Assistant start
@@ -72,5 +72,10 @@ Re-deriving the catalog from the plant. Happens only inside a Setup
 (reconfigure), never at Startup.
 
 **Entity set**:
-The entities the integration exposes for a plant. Setup decides it; Startup
-never creates, removes, or moves entities.
+The entities the integration exposes for a plant. Only Setup adds to it;
+nothing but the user removes from it.
+
+**Unbacked entity**:
+An entity the catalog no longer has a datapoint for — the datapoint left the
+plant, or now belongs to another kind of entity. It keeps its history and
+receives no values; removing it is the user's step.

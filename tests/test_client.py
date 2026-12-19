@@ -800,7 +800,7 @@ def test_dialog_counts_keep_an_existing_entitys_state_on_reconfigure():
 
 
 def test_dialog_counts_treat_a_datapoint_on_a_new_platform_as_new():
-    """The old platform's entity is removed by the resync; its state does not
+    """The old platform's entity stays behind unbacked; its state does not
     carry over to the new one."""
     descs = [{"pid": 1, "component": "binary_sensor"}]
     regs = [_counted("sensor.a", "e1_1", "integration")]
@@ -895,7 +895,7 @@ def test_enabled_datapoint_with_none_disabled_by_is_kept():
     assert const.active_descriptors(d, "e1", regs) == [_dp(1)]
 
 
-# --- resync (const.py: which entities a sweep leaves behind) ---------------
+# --- resync (const.py: which entities a sweep leaves unbacked) -------------
 
 def _ent(entity_id, unique_id):
     return types.SimpleNamespace(
@@ -903,24 +903,24 @@ def _ent(entity_id, unique_id):
     )
 
 
-def test_entity_of_a_datapoint_still_on_the_plant_is_kept():
+def test_entity_of_a_datapoint_still_on_the_plant_is_backed():
     d = [{"pid": 1, "component": "sensor"}]
-    assert const.vanished_entity_ids(d, "e1", [_ent("sensor.a", "e1_1")]) == []
+    assert const.unbacked_entity_ids(d, "e1", [_ent("sensor.a", "e1_1")]) == []
 
 
-def test_entity_of_a_datapoint_gone_from_the_plant_is_vanished():
+def test_entity_of_a_datapoint_gone_from_the_plant_is_unbacked():
     d = [{"pid": 1, "component": "sensor"}]
     regs = [_ent("sensor.a", "e1_1"), _ent("sensor.b", "e1_2")]
-    assert const.vanished_entity_ids(d, "e1", regs) == ["sensor.b"]
+    assert const.unbacked_entity_ids(d, "e1", regs) == ["sensor.b"]
 
 
-def test_entity_on_the_platform_its_datapoint_left_is_vanished():
+def test_entity_on_the_platform_its_datapoint_left_is_unbacked():
     """An empty datapoint is a text sensor; once it reads On/Off a later sweep
     makes it a binary sensor under the same unique_id. The old sensor entity
-    would otherwise stay behind, never updated."""
+    stays behind, never updated."""
     d = [{"pid": 1, "component": "binary_sensor"}]
     regs = [_ent("sensor.a", "e1_1")]
-    assert const.vanished_entity_ids(d, "e1", regs) == ["sensor.a"]
+    assert const.unbacked_entity_ids(d, "e1", regs) == ["sensor.a"]
 
 
 def _main():

@@ -21,7 +21,7 @@ from .const import (
     LOGGER,
     datapoint_uid,
     entity_key,
-    vanished_entity_ids,
+    unbacked_entity_ids,
 )
 from .coordinator import ClimatixCoordinator
 
@@ -108,9 +108,9 @@ async def async_setup_entry(hass: HomeAssistant, entry: ClimatixConfigEntry) -> 
         )
     entry.async_on_unload(entry.add_update_listener(_reload_on_options))
 
-    # Snapshot before the platforms create anything: the cleanup below must
-    # never touch entities that already existed — their registry state is the
-    # user's curation, however it got there.
+    # Snapshot before the platforms create anything: the pre-disable pass
+    # below must never touch entities that already existed — their registry
+    # state is the user's curation, however it got there.
     before = [
         e
         for e in er.async_entries_for_config_entry(registry, entry.entry_id)
@@ -125,7 +125,7 @@ async def async_setup_entry(hass: HomeAssistant, entry: ClimatixConfigEntry) -> 
         # found. A restart never reaches here — it reads the catalog and
         # changes nothing.
         _apply_predisable(registry, entry, before, empty)
-        _remove_vanished(registry, entry, before, coordinator.descriptors)
+        _warn_unbacked(entry, before, coordinator.descriptors)
     return True
 
 
@@ -154,20 +154,27 @@ def _apply_predisable(
             registry.async_update_entity(reg.entity_id, disabled_by=RegistryEntryDisabler.INTEGRATION)
 
 
-def _remove_vanished(
-    registry: er.EntityRegistry,
+def _warn_unbacked(
     entry: ClimatixConfigEntry,
     before: list[er.RegistryEntry],
     descriptors: list[dict],
 ) -> None:
-    """Drop registry entries for datapoints that left the plant or their platform.
+    """Name the entities the fresh catalog no longer backs.
 
-    Only ever after a sweep — the fresh catalog is authoritative then. A
-    restart loads the persisted catalog without sweeping and removes nothing;
-    the resync point is reconfigure, not the restart.
+    Their datapoint left the plant, or moved to another platform. A Setup
+    only adds entities: these stay in the registry with their recorder
+    history, shown by Home Assistant as no longer provided, until the user
+    deletes them (ADR 0006). The log is where the user learns which they are.
     """
-    for entity_id in vanished_entity_ids(descriptors, entry.entry_id, before):
-        registry.async_remove(entity_id)
+    unbacked = unbacked_entity_ids(descriptors, entry.entry_id, before)
+    if unbacked:
+        LOGGER.warning(
+            "%d entities are no longer backed by plant %s and were kept; "
+            "delete them by hand if you do not need their history: %s",
+            len(unbacked),
+            entry.data[CONF_PLANT_ID],
+            ", ".join(sorted(unbacked)),
+        )
 
 
 async def async_unload_entry(hass: HomeAssistant, entry: ClimatixConfigEntry) -> bool:
