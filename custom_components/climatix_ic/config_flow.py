@@ -216,6 +216,12 @@ class ClimatixConfigFlow(ConfigFlow, domain=DOMAIN):
         # RemoteWeb session the sweep reads through is opened per plant.
         self._client.plant_id = plant["id"]
         self._plant = plant
+        # Every attempt starts a sweep of its own. Without this, a retry after
+        # a failed sweep would find the finished task and its error still in
+        # place: no new sweep would start and the old error would come back.
+        self._discover_task = None
+        self._discover_error = None
+        self._done, self._total, self._last_refresh = 0, None, 0.0
         return await self.async_step_discover()
 
     async def async_step_discover(self, user_input: dict[str, Any] | None = None) -> ConfigFlowResult:
