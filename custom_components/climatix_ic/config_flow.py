@@ -282,8 +282,8 @@ class ClimatixConfigFlow(ConfigFlow, domain=DOMAIN):
                     "failed": str(failed),
                 },
             )
-        self._stash_descriptors(result)
         if self.source == SOURCE_RECONFIGURE:
+            self._stash_descriptors(result)
             # The reload picks up the stashed client and descriptors, so the
             # reconfigured entry does not sweep the plant a second time.
             return self.async_update_reload_and_abort(
@@ -292,7 +292,7 @@ class ClimatixConfigFlow(ConfigFlow, domain=DOMAIN):
                 title=self._plant["name"],
                 data_updates={**self._creds, CONF_PLANT_ID: self._plant["id"]},
             )
-        return await self._create(self._plant)
+        return await self._create(self._plant, result)
 
     def _progress_result(self) -> ConfigFlowResult:
         # Two phases. Before the device tree is read there is no total yet,
@@ -371,16 +371,19 @@ class ClimatixConfigFlow(ConfigFlow, domain=DOMAIN):
         Keyed by plant: async_setup_entry pops it, so the entry's first
         refresh neither logs in nor sweeps the plant again, and the sweep's
         empty and failed sets travel with it for the pre-disable pass and the
-        retry queue. An entry left behind by a flow that died in between — a
-        duplicate-plant abort — is overwritten by the next attempt for the same
-        plant.
+        retry queue. Call it only once the flow is certain to set the entry
+        up: a stash no setup pops would be taken for a fresh sweep by that
+        plant's next plain reload.
         """
         discovered = self.hass.data.setdefault(DOMAIN, {}).setdefault("discovered", {})
         discovered[self._plant["id"]] = Discovered(self._client, result)
 
-    async def _create(self, plant: dict) -> ConfigFlowResult:
+    async def _create(self, plant: dict, result: SweepResult) -> ConfigFlowResult:
         await self.async_set_unique_id(plant["id"])
+        # Another flow may have configured this plant while the sweep ran.
+        # Abort before stashing, or that entry's next reload would pop it.
         self._abort_if_unique_id_configured()
+        self._stash_descriptors(result)
         return self.async_create_entry(
             title=plant["name"], data={**self._creds, CONF_PLANT_ID: plant["id"]}
         )
