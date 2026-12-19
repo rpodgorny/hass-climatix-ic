@@ -2,20 +2,16 @@
 
 from __future__ import annotations
 
-import aiohttp
 from homeassistant.config_entries import ConfigEntry
-from homeassistant.const import CONF_PASSWORD, CONF_USERNAME, Platform
+from homeassistant.const import Platform
 from homeassistant.core import HomeAssistant
 from homeassistant.helpers import entity_registry as er
-from homeassistant.helpers.aiohttp_client import async_create_clientsession
 from homeassistant.helpers.entity_registry import RegistryEntryDisabler
 
-from .client import ClimatixClient
 from .const import (
     CONF_DESCRIPTORS,
     CONF_PLANT_ID,
     CONF_SCAN_INTERVAL,
-    CONF_TOTP_SECRET,
     DEFAULT_SCAN_INTERVAL,
     DOMAIN,
     LOGGER,
@@ -23,7 +19,7 @@ from .const import (
     entity_key,
     unbacked_entity_ids,
 )
-from .coordinator import ClimatixCoordinator
+from .coordinator import ClimatixCoordinator, client_from
 
 PLATFORMS = [Platform.SENSOR, Platform.BINARY_SENSOR]
 
@@ -46,17 +42,7 @@ async def async_setup_entry(hass: HomeAssistant, entry: ClimatixConfigEntry) -> 
         empty, failed = stashed.sweep.empty, stashed.sweep.failed
         catch_up = False
     else:
-        client = ClimatixClient(
-            entry.data[CONF_USERNAME],
-            entry.data[CONF_PASSWORD],
-            entry.data[CONF_TOTP_SECRET],
-            entry.data[CONF_PLANT_ID],
-            # A dedicated session, not the shared one: the whole login is
-            # cookie-based, so its jar must not be shared with other integrations.
-            session=async_create_clientsession(
-                hass, cookie_jar=aiohttp.CookieJar(quote_cookie=False)
-            ),
-        )
+        client = client_from(hass, entry.data)
         persisted = entry.data.get(CONF_DESCRIPTORS)
         if not persisted:
             # No catalog: this entry's plant was never swept (a pre-0.4 entry,

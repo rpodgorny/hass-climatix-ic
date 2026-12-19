@@ -5,7 +5,6 @@ from __future__ import annotations
 import asyncio
 from typing import Any
 
-import aiohttp
 import voluptuous as vol
 from homeassistant.config_entries import (
     SOURCE_RECONFIGURE,
@@ -18,7 +17,6 @@ from homeassistant.const import CONF_PASSWORD, CONF_USERNAME
 from homeassistant.core import callback
 from homeassistant.data_entry_flow import UnknownFlow
 from homeassistant.helpers import entity_registry as er
-from homeassistant.helpers.aiohttp_client import async_create_clientsession
 
 from .client import AuthError, ClimatixClient, Discovered, SweepResult
 from .const import (
@@ -31,6 +29,7 @@ from .const import (
     MIN_SCAN_INTERVAL,
     dialog_counts,
 )
+from .coordinator import client_from
 
 # User-facing strings live in BOTH strings.json and translations/en.json, which
 # mirror each other: Home Assistant reads only the translation at runtime, so a
@@ -83,14 +82,7 @@ class ClimatixConfigFlow(ConfigFlow, domain=DOMAIN):
     async def async_step_user(self, user_input: dict[str, Any] | None = None) -> ConfigFlowResult:
         errors = self._take_errors()
         if user_input is not None:
-            client = ClimatixClient(
-                user_input[CONF_USERNAME],
-                user_input[CONF_PASSWORD],
-                user_input[CONF_TOTP_SECRET],
-                session=async_create_clientsession(
-                    self.hass, cookie_jar=aiohttp.CookieJar(quote_cookie=False)
-                ),
-            )
+            client = client_from(self.hass, user_input)
             try:
                 await client.login()
                 plants = await client.list_plants()
@@ -119,14 +111,7 @@ class ClimatixConfigFlow(ConfigFlow, domain=DOMAIN):
         errors: dict[str, str] = {}
         entry = self._get_reauth_entry()
         if user_input is not None:
-            client = ClimatixClient(
-                user_input[CONF_USERNAME],
-                user_input[CONF_PASSWORD],
-                user_input[CONF_TOTP_SECRET],
-                session=async_create_clientsession(
-                    self.hass, cookie_jar=aiohttp.CookieJar(quote_cookie=False)
-                ),
-            )
+            client = client_from(self.hass, user_input)
             try:
                 await client.login()
             except AuthError:
@@ -165,14 +150,7 @@ class ClimatixConfigFlow(ConfigFlow, domain=DOMAIN):
             creds = {key: user_input[key] for key in _CREDENTIAL_KEYS}
         else:
             creds = {key: entry.data[key] for key in _CREDENTIAL_KEYS}
-        client = ClimatixClient(
-            creds[CONF_USERNAME],
-            creds[CONF_PASSWORD],
-            creds[CONF_TOTP_SECRET],
-            session=async_create_clientsession(
-                self.hass, cookie_jar=aiohttp.CookieJar(quote_cookie=False)
-            ),
-        )
+        client = client_from(self.hass, creds)
         try:
             await client.login()
             plants = await client.list_plants()

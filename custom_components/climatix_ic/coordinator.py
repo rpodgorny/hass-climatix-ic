@@ -2,15 +2,49 @@
 
 from __future__ import annotations
 
+from collections.abc import Mapping
 from datetime import timedelta
+from typing import Any
 
+import aiohttp
+from homeassistant.const import CONF_PASSWORD, CONF_USERNAME
 from homeassistant.core import HomeAssistant
 from homeassistant.exceptions import ConfigEntryAuthFailed
 from homeassistant.helpers import entity_registry as er
+from homeassistant.helpers.aiohttp_client import async_create_clientsession
 from homeassistant.helpers.update_coordinator import DataUpdateCoordinator, UpdateFailed
 
 from .client import AuthError, ClimatixClient, ClimatixError
-from .const import DOMAIN, LOGGER, TREE_SLICE_WIDTH, active_descriptors, poll_read_set
+from .const import (
+    CONF_PLANT_ID,
+    CONF_TOTP_SECRET,
+    DOMAIN,
+    LOGGER,
+    TREE_SLICE_WIDTH,
+    active_descriptors,
+    poll_read_set,
+)
+
+
+def client_from(hass: HomeAssistant, data: Mapping[str, Any]) -> ClimatixClient:
+    """The client for a set of credentials: an entry's data, or a form's input.
+
+    The one place a client is built, so the config flow and the entry load
+    cannot drift apart. The plant id is absent while the flow has not picked
+    a plant yet.
+    """
+    return ClimatixClient(
+        data[CONF_USERNAME],
+        data[CONF_PASSWORD],
+        data[CONF_TOTP_SECRET],
+        data.get(CONF_PLANT_ID),
+        # A dedicated session, not the shared one: the whole login is
+        # cookie-based, so its jar must not be shared with other integrations.
+        # Unquoted cookies: see the client module's docstring.
+        session=async_create_clientsession(
+            hass, cookie_jar=aiohttp.CookieJar(quote_cookie=False)
+        ),
+    )
 
 
 class ClimatixCoordinator(DataUpdateCoordinator[dict]):
