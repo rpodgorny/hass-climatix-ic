@@ -53,9 +53,8 @@ def entity_key(entry_id: str | None, descriptor: dict) -> tuple[str, str]:
 def controller_device_id(plant_id: str, node: dict) -> str:
     """The HA device identifier of a controller device.
 
-    Single source of truth for the format: entity.py uses it when it creates
-    the controller device, and the one-time migration in __init__.py looks the
-    same device up by it. Keep both sides in sync through this.
+    The format is part of the device's identity: changing it would make every
+    controller a new device and orphan the existing ones.
     """
     return f"{plant_id}_{node['pid']}"
 
