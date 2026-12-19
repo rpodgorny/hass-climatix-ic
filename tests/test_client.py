@@ -961,6 +961,27 @@ def _ent(entity_id, unique_id):
     )
 
 
+def test_startup_works_with_the_datapoints_that_have_an_entity():
+    """Startup never creates entities: a catalog datapoint whose entity is
+    gone is left out of the working set (ADR 0001)."""
+    catalog = [_dp(1), _dp(2)]
+    regs = [_reg("e1_1", "e1", None)]
+    assert const.provisioned_descriptors(catalog, "e1", regs) == [_dp(1)]
+
+
+def test_startup_keeps_a_datapoint_whose_entity_is_disabled():
+    """Disabled is not gone: the entity exists, so the datapoint stays in the
+    working set and only the poll filter skips it."""
+    regs = [_reg("e1_1", "e1", "user")]
+    assert const.provisioned_descriptors([_dp(1)], "e1", regs) == [_dp(1)]
+
+
+def test_startup_does_not_count_an_entity_on_another_platform():
+    catalog = [{"pid": 1, "component": "binary_sensor"}]
+    regs = [_reg("e1_1", "e1", None, domain="sensor")]
+    assert const.provisioned_descriptors(catalog, "e1", regs) == []
+
+
 def _pre(entity_id, unique_id, disabled_by=None):
     return types.SimpleNamespace(
         entity_id=entity_id, domain=entity_id.split(".")[0],

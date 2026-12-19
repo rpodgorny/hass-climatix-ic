@@ -15,8 +15,8 @@ from .const import (
     DEFAULT_SCAN_INTERVAL,
     DOMAIN,
     LOGGER,
-    entity_key,
     predisable_entity_ids,
+    provisioned_descriptors,
     unbacked_entity_ids,
 )
 from .coordinator import ClimatixCoordinator, client_from
@@ -55,16 +55,13 @@ async def async_setup_entry(hass: HomeAssistant, entry: ClimatixConfigEntry) -> 
                 entry.data[CONF_PLANT_ID],
             )
             return False
-        # Startup reads the catalog; it never creates entities. The working
-        # set is the catalog intersected with the registry — a datapoint whose
-        # entity is gone is skipped, never recreated (ADR 0001).
-        existing = {
-            (e.domain, e.unique_id)
-            for e in er.async_entries_for_config_entry(registry, entry.entry_id)
-        }
-        descriptors = [
-            d for d in persisted if entity_key(entry.entry_id, d) in existing
-        ]
+        # Startup reads the catalog; it never creates entities, so it works
+        # with the datapoints that still have one (ADR 0001).
+        descriptors = provisioned_descriptors(
+            persisted,
+            entry.entry_id,
+            er.async_entries_for_config_entry(registry, entry.entry_id),
+        )
         missing = len(persisted) - len(descriptors)
         if missing:
             LOGGER.warning(

@@ -208,6 +208,21 @@ def dialog_counts(
     return found, found - len(disabled), len(disabled), len(failed - disabled)
 
 
+def provisioned_descriptors(
+    catalog: list[dict], entry_id: str, registry_entries: Iterable
+) -> list[dict]:
+    """The catalog's descriptors that have an entity: Startup's working set.
+
+    `registry_entries` is any iterable of the entry's entity-registry entries
+    exposing `.domain` and `.unique_id`. Startup reads the catalog and never
+    creates entities, so a datapoint whose entity is gone is left out, never
+    recreated (ADR 0001). A disabled entity still exists: its datapoint stays
+    in the working set, and active_descriptors keeps it out of the polls.
+    """
+    existing = {(r.domain, r.unique_id) for r in registry_entries}
+    return [d for d in catalog if entity_key(entry_id, d) in existing]
+
+
 def active_descriptors(
     descriptors: list[dict], entry_id: str, registry_entries: Iterable
 ) -> list[dict]:
