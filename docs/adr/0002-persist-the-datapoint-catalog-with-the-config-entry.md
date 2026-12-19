@@ -8,7 +8,10 @@ schedule a one-time catch-up poll — the whole tree tier, ~2.7 minutes — righ
 after the fast overview-only first read, so no entity sits behind "unknown" for
 a full slice cycle. Re-sweeping at startup was rejected as too slow; the
 catch-up is just a wider read set for that one poll, fitting the per-poll
-read-set seam rather than a separate background task.
+read-set seam rather than a separate read path. Startup requests that poll as
+soon as its entities exist, so it does not wait out a scan interval; the
+request runs in the background, because the read is too long to hold up Home
+Assistant's start.
 
 ## Consequences
 
