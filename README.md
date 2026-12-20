@@ -94,6 +94,24 @@ almost always a *"can't scan?"* / *"enter setup key manually"* link. The key it 
 Store the secret somewhere safe; Home Assistant keeps it encrypted in the config entry.
 Don't paste it into untrusted websites — it's the full second factor.
 
+## Reconfigure
+
+**Reconfigure**, in the integration entry's ⋮ menu, reads the whole plant again with
+the saved credentials. It takes a few minutes and shows its progress. Run it when:
+
+- **You upgraded from a version before 0.4.** Those versions kept no list of the
+  plant's datapoints, so the entry fails to load and says so until you reconfigure
+  it. Your existing entities, their ids and their history are kept.
+- **The plant changed** — a controller was added, or datapoints appeared — and you
+  want entities for the new datapoints. Restarting Home Assistant never adds entities;
+  only Reconfigure does.
+
+Reconfigure only adds entities; it never removes one. An entity whose datapoint is
+gone from the plant, or now belongs to another entity type, stays in Home Assistant
+with its history and is shown as no longer provided by the integration. The Home
+Assistant log lists these entities after a reconfigure; delete the ones you don't
+need by hand.
+
 ## Options
 
 **Configure** on the integration lets you change the **poll interval** (default 120 s).

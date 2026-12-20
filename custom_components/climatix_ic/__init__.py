@@ -5,6 +5,7 @@ from __future__ import annotations
 from homeassistant.config_entries import ConfigEntry
 from homeassistant.const import Platform
 from homeassistant.core import HomeAssistant
+from homeassistant.exceptions import ConfigEntryError
 from homeassistant.helpers import entity_registry as er
 
 from .const import (
@@ -43,16 +44,17 @@ async def async_setup_entry(hass: HomeAssistant, entry: ClimatixConfigEntry) -> 
         client = client_from(hass, entry.data)
         persisted = entry.data.get(CONF_DESCRIPTORS)
         if not persisted:
-            # No catalog: this entry's plant was never swept (a pre-0.4 entry,
-            # or a Setup that crashed before persisting). Startup never
-            # sweeps — a Setup is the only flow that sweeps and provisions,
-            # so point the user at Reconfigure instead of guessing.
-            LOGGER.error(
-                "No datapoint catalog for plant %s — run Reconfigure to "
-                "discover the plant and create its entities",
-                entry.data[CONF_PLANT_ID],
+            # No catalog: this entry's plant was never swept (an entry made
+            # before 0.4, or a Setup that crashed before persisting). Startup
+            # never sweeps — a Setup is the only flow that sweeps and
+            # provisions — so fail the load with the way out in the message:
+            # Home Assistant shows it on the entry itself, where the
+            # Reconfigure command is.
+            raise ConfigEntryError(
+                "The plant's datapoints have not been read yet. Run "
+                "Reconfigure from this entry's menu to read the plant and "
+                "create its entities."
             )
-            return False
         # Startup reads the catalog; it never creates entities, so it works
         # with the datapoints that still have one (ADR 0001).
         descriptors = provisioned_descriptors(
