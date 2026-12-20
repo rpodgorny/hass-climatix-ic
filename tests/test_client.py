@@ -554,6 +554,62 @@ def test_sweep_retry_fuse_fail_forever():
     assert result.descriptors[0]["numeric"] is False
 
 
+def _dead_plant_client(pid):
+    """A client whose plant has one tree datapoint, and every read of it fails."""
+    def ajax(service, **params):
+        if service == "getDiagramPage":
+            return {"DIE_Dp_Ary": []}
+        if service == "getMenuAndDataPointList":
+            return _tree_frame(dps=[{"PlantItemId": pid, "Txt": "Pump"}])
+        raise RuntimeError("down")
+
+    c = _client_with(ajax)
+
+    async def _entry():
+        return "1"
+
+    c._entry_page_id = _entry
+    return c
+
+
+def test_sweep_keeps_the_catalogued_kind_of_a_datapoint_that_fuses_out():
+    """On a resync a read failure must not reclassify a datapoint the catalog
+    already describes: a binary sensor stays one, so its entity stays backed."""
+    catalog = [{"pid": 6, "name": "Old name", "slug": "old", "tier": "tree",
+                "node": None, "path": None, "component": "binary_sensor"}]
+    result = asyncio.run(_dead_plant_client(6).sweep(catalog=catalog))
+    assert result.failed == {6}
+    assert result.descriptors[0]["component"] == "binary_sensor"
+
+
+def test_sweep_keeps_the_catalogued_unit_of_a_datapoint_that_fuses_out():
+    catalog = [{"pid": 6, "name": "Pump", "slug": "pump", "tier": "tree",
+                "node": None, "path": None, "component": "sensor",
+                "unit": "°C", "temperature": True, "numeric": True}]
+    d = asyncio.run(_dead_plant_client(6).sweep(catalog=catalog)).descriptors[0]
+    assert (d["unit"], d["temperature"], d["numeric"]) == ("°C", True, True)
+
+
+def test_sweep_names_a_fused_out_datapoint_from_the_fresh_tree():
+    """Only the kind comes from the catalog; the name is the plant's own."""
+    catalog = [{"pid": 6, "name": "Old name", "slug": "old", "tier": "tree",
+                "node": None, "path": None, "component": "binary_sensor"}]
+    d = asyncio.run(_dead_plant_client(6).sweep(catalog=catalog)).descriptors[0]
+    assert (d["name"], d["slug"]) == ("Pump", "pump")
+
+
+def test_sweep_does_not_let_the_catalog_overrule_a_successful_read():
+    """A datapoint that reads is classified by what it read, catalog or not."""
+    catalog = [{"pid": 6, "name": "Pump", "slug": "pump", "tier": "tree",
+                "node": None, "path": None, "component": "sensor", "numeric": False}]
+    c = _plant_client(
+        [], {"1": _tree_frame(dps=[{"PlantItemId": 6, "Txt": "Pump"}])},
+        {6: ("On", "")}, [],
+    )
+    d = asyncio.run(c.sweep(catalog=catalog)).descriptors[0]
+    assert d["component"] == "binary_sensor"
+
+
 def test_sweep_logs_why_a_datapoint_fused_out():
     """A datapoint that ends up failed says so once, as a warning naming the
     datapoint and the last error; the attempts before it are debug."""

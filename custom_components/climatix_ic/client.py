@@ -136,6 +136,15 @@ def _descriptor(r: dict, classification: dict) -> dict:
     }
 
 
+# The descriptor fields _descriptor adds; the rest is the classification.
+_IDENTITY_FIELDS = {"pid", "name", "slug", "tier", "node", "path"}
+
+
+def _classification(descriptor: dict) -> dict:
+    """The classification a descriptor carries, without its identity."""
+    return {k: v for k, v in descriptor.items() if k not in _IDENTITY_FIELDS}
+
+
 # The OZW672-family activation-key slot. PlantItemIds are per controller family
 # (the object dictionary is standardized), so the id transfers across plants of
 # the same hardware; the caption rule is the plant-independent half.
@@ -460,7 +469,11 @@ class ClimatixClient:
         await walk(1, "Home", None)
         return rows
 
-    async def sweep(self, on_progress: Callable[[int, int], None] | None = None) -> SweepResult:
+    async def sweep(
+        self,
+        on_progress: Callable[[int, int], None] | None = None,
+        catalog: list[dict] | None = None,
+    ) -> SweepResult:
         """Enumerate the whole plant and read every datapoint once.
 
         The device tree and the overview page are unioned, deduplicated by
@@ -475,6 +488,14 @@ class ClimatixClient:
         re-login and does not consume an attempt (a failed re-login does).
         Datapoints still failing after the fuse land in `failed` — never in
         `empty`, so a network blip cannot retire a live datapoint.
+
+        `catalog` is the catalog a resync replaces, none on an initial Setup.
+        A datapoint that fuses out has no sample to classify from, so it keeps
+        the classification its catalog entry has; only one the catalog does
+        not know falls back to a text sensor. Without that a read failure
+        would move a binary sensor to the sensor platform and leave its
+        entity unbacked. A successful read always classifies from what it
+        read.
 
         `on_progress(done, total)` tracks resolved datapoints (read or fused
         out): once with done=0 when enumeration finishes, then after every
@@ -496,6 +517,7 @@ class ClimatixClient:
         queue = [r for r in rows if r["tier"] == "overview"]
         queue += [r for r in rows if r["tier"] == "tree"]
 
+        catalogued = {d["pid"]: _classification(d) for d in catalog or []}
         descriptors: list[dict] = []
         empty: set[int] = set()
         failed: set[int] = set()
@@ -549,8 +571,10 @@ class ClimatixClient:
                 # The datapoint stays visible: an enabled, unknown entity that
                 # polling retries (the tree tier's jump queue), never a missing
                 # entity — a network blip must not retire a live datapoint. Its
-                # classification is the unknown-data default: a text sensor.
-                descriptors.append(_descriptor(r, describe(r["caption"], None, "")))
+                # classification is the catalog's, or for a datapoint the
+                # catalog does not know the unknown-data default: a text sensor.
+                unknown = describe(r["caption"], None, "")
+                descriptors.append(_descriptor(r, catalogued.get(pid, unknown)))
                 done += 1
                 if on_progress is not None:
                     on_progress(done, total)

@@ -20,6 +20,7 @@ from homeassistant.helpers import entity_registry as er
 
 from .client import AuthError, ClimatixClient, Discovered, SweepResult
 from .const import (
+    CONF_DESCRIPTORS,
     CONF_PLANT_ID,
     CONF_SCAN_INTERVAL,
     CONF_TOTP_SECRET,
@@ -323,7 +324,14 @@ class ClimatixConfigFlow(ConfigFlow, domain=DOMAIN):
     async def _async_discover(self) -> SweepResult | None:
         """Run the sweep, recording any failure for the terminal step."""
         try:
-            return await self._client.sweep(on_progress=self._on_progress)
+            # A reconfigure sweeps against the entry's catalog, so a datapoint
+            # whose read fails keeps the classification it already has.
+            catalog = None
+            if self.source == SOURCE_RECONFIGURE:
+                catalog = self._get_reconfigure_entry().data.get(CONF_DESCRIPTORS)
+            return await self._client.sweep(
+                on_progress=self._on_progress, catalog=catalog
+            )
         except Exception:  # noqa: BLE001 - surfaced to the user as a flow error
             LOGGER.exception("Climatix IC discovery failed")
             self._discover_error = "cannot_connect"
