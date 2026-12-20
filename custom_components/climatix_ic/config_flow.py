@@ -283,10 +283,11 @@ class ClimatixConfigFlow(ConfigFlow, domain=DOMAIN):
         if self.source == SOURCE_RECONFIGURE:
             self._stash_descriptors(result)
             # The reload picks up the stashed client and descriptors, so the
-            # reconfigured entry does not sweep the plant a second time.
+            # reconfigured entry does not sweep the plant a second time. The
+            # title is left alone: the plant is the entry's own, and the
+            # title may be the user's rename.
             return self.async_update_reload_and_abort(
                 self._get_reconfigure_entry(),
-                title=self._plant["name"],
                 data_updates=self._creds,
             )
         return await self._create(self._plant, result)
