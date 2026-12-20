@@ -368,7 +368,7 @@ class ClimatixConfigFlow(ConfigFlow, domain=DOMAIN):
 
         Keyed by plant: async_setup_entry pops it, so the entry's first
         refresh neither logs in nor sweeps the plant again, and the sweep's
-        empty and failed sets travel with it for the pre-disable pass and the
+        empty and failed sets travel with it for pre-disable and the
         retry queue. Call it only once the flow is certain to set the entry
         up: a stash no setup pops would be taken for a fresh sweep by that
         plant's next plain reload.

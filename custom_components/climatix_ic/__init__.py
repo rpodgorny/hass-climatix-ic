@@ -6,7 +6,6 @@ from homeassistant.config_entries import ConfigEntry
 from homeassistant.const import Platform
 from homeassistant.core import HomeAssistant
 from homeassistant.helpers import entity_registry as er
-from homeassistant.helpers.entity_registry import RegistryEntryDisabler
 
 from .const import (
     CONF_DESCRIPTORS,
@@ -15,7 +14,6 @@ from .const import (
     DEFAULT_SCAN_INTERVAL,
     DOMAIN,
     LOGGER,
-    predisable_entity_ids,
     provisioned_descriptors,
     unbacked_entity_ids,
 )
@@ -69,12 +67,12 @@ async def async_setup_entry(hass: HomeAssistant, entry: ClimatixConfigEntry) -> 
                 "provision them",
                 missing,
             )
-        empty = failed = None
+        empty, failed = set(), None
         catch_up = True
     scan = entry.options.get(CONF_SCAN_INTERVAL, DEFAULT_SCAN_INTERVAL)
     coordinator = ClimatixCoordinator(
         hass, client, scan, entry.entry_id,
-        descriptors=descriptors, retry=failed, catch_up=catch_up,
+        descriptors=descriptors, empty=empty, retry=failed, catch_up=catch_up,
     )
     await coordinator.async_config_entry_first_refresh()
 
@@ -98,22 +96,16 @@ async def async_setup_entry(hass: HomeAssistant, entry: ClimatixConfigEntry) -> 
 
     entry.async_on_unload(entry.add_update_listener(reload_on_options))
 
-    # Snapshot before the platforms create anything: the pre-disable pass
-    # below must never touch entities that already existed — their registry
-    # state is the user's curation, however it got there.
+    # Snapshot before the platforms create anything: the entities that
+    # existed before this load, for the unbacked-entity report below.
     before = [
         e
         for e in er.async_entries_for_config_entry(registry, entry.entry_id)
         if e.unique_id
     ]
     await hass.config_entries.async_forward_entry_setups(entry, PLATFORMS)
-    # The platforms waited for their entity-add tasks, so the registry now
-    # knows every entity of this entry, and its device.
 
     if swept:
-        # This load follows a Setup: apply what its sweep found. A Startup
-        # never reaches here — it reads the catalog and changes nothing.
-        _apply_predisable(registry, entry, before, coordinator.descriptors, empty)
         _warn_unbacked(entry, before, coordinator.descriptors)
     if catch_up:
         # The first refresh above read the overview tier only. Ask for the
@@ -126,24 +118,6 @@ async def async_setup_entry(hass: HomeAssistant, entry: ClimatixConfigEntry) -> 
             hass, coordinator.async_refresh(), "climatix_ic catch-up poll"
         )
     return True
-
-
-def _apply_predisable(
-    registry: er.EntityRegistry,
-    entry: ClimatixConfigEntry,
-    before: list[er.RegistryEntry],
-    descriptors: list[dict],
-    empty: set[int],
-) -> None:
-    """Disable the new entities of datapoints that read no value.
-
-    Which ones is const.predisable_entity_ids' call. Re-enabling is the
-    user's from the standard entity UI; it reloads the entry, and the
-    datapoint rides the slow tier like any other.
-    """
-    now = er.async_entries_for_config_entry(registry, entry.entry_id)
-    for entity_id in predisable_entity_ids(descriptors, empty, entry.entry_id, now, before):
-        registry.async_update_entity(entity_id, disabled_by=RegistryEntryDisabler.INTEGRATION)
 
 
 def _warn_unbacked(

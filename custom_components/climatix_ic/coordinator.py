@@ -62,7 +62,7 @@ class ClimatixCoordinator(DataUpdateCoordinator[dict]):
 
     def __init__(
         self, hass: HomeAssistant, client: ClimatixClient, scan_interval: int, entry_id: str,
-        descriptors: list[dict], retry: list[int] | None = None,
+        descriptors: list[dict], empty: set[int], retry: list[int] | None = None,
         catch_up: bool = False,
     ) -> None:
         super().__init__(hass, LOGGER, name=DOMAIN, update_interval=timedelta(seconds=scan_interval))
@@ -71,6 +71,10 @@ class ClimatixCoordinator(DataUpdateCoordinator[dict]):
         # persisted catalog intersected with the registry (a Startup). The
         # coordinator never sweeps.
         self.descriptors: list[dict] = descriptors
+        # The datapoints a Setup's sweep read and found empty; none on a
+        # Startup, which sweeps nothing. Entities read it to be born disabled
+        # (ADR 0004).
+        self.empty: set[int] = empty
         # Tree-tier datapoints that never read successfully (the sweep's
         # failures). They jump the slice until they have read once. The tier
         # filter keeps that invariant for every caller — poll_read_set only

@@ -182,7 +182,7 @@ class Discovered(NamedTuple):
     The client the sweep logged in with travels along, so the entry's first
     refresh reuses that session instead of logging in and sweeping again; the
     sweep result carries the catalog and the empty/failed sets that drive the
-    pre-disable pass and the retry queue. Composed rather than mirrored, so a
+    pre-disable and the retry queue. Composed rather than mirrored, so a
     field added to SweepResult cannot silently fail to travel.
     """
 

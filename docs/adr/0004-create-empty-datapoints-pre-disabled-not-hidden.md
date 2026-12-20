@@ -12,5 +12,9 @@ one-click reversibility from the standard Home Assistant UI.
 
 - Pre-disable applies only to entities a Setup just created; an existing
   entity's registry state is the user's and is never overridden.
+- The entity is born disabled, through its enabled-by-default flag, rather
+  than created enabled and disabled afterwards: there is no moment at which
+  an empty datapoint's entity is enabled, and nothing to undo if the load
+  stops halfway.
 - A read error never pre-disables: a network blip cannot silently retire a live
   datapoint. Failed reads stay enabled and unknown, and polling retries them.

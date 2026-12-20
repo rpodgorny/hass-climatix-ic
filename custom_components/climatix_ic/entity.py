@@ -32,6 +32,12 @@ class ClimatixEntity(CoordinatorEntity[ClimatixCoordinator]):
         self._pid = desc["pid"]
         self._attr_name = desc["name"]  # Climatix caption -> friendly name only
         self._attr_unique_id = datapoint_uid(entry.entry_id, desc["pid"])
+        # Pre-disable: the entity of a datapoint the sweep found empty is born
+        # disabled. Home Assistant applies this default only when it first
+        # registers the entity, so an entity that already exists keeps the
+        # state the user gave it (ADR 0004). A read error is not in the empty
+        # set, so it never pre-disables.
+        self._attr_entity_registry_enabled_default = desc["pid"] not in coordinator.empty
         # The entity_id must NOT start with the (arbitrary, mutable) plant name, or a plant
         # called e.g. "bthome" would collide with another integration. Namespace it with our
         # domain, a short plant discriminator (plants can share a name), and the datapoint id:

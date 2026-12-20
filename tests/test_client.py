@@ -1013,44 +1013,6 @@ def test_startup_does_not_count_an_entity_on_another_platform():
     assert const.provisioned_descriptors(catalog, "e1", regs) == []
 
 
-def _pre(entity_id, unique_id, disabled_by=None):
-    return types.SimpleNamespace(
-        entity_id=entity_id, domain=entity_id.split(".")[0],
-        unique_id=unique_id, disabled_by=disabled_by,
-    )
-
-
-def test_a_new_entity_of_an_empty_datapoint_is_predisabled():
-    descs = [_dp(1), _dp(2)]
-    now = [_pre("sensor.a", "e1_1"), _pre("sensor.b", "e1_2")]
-    assert const.predisable_entity_ids(descs, {1}, "e1", now, before=[]) == ["sensor.a"]
-
-
-def test_an_entity_that_existed_before_the_setup_is_never_predisabled():
-    """An existing entity's registry state is the user's choice: an empty
-    datapoint they enabled stays enabled across a reconfigure."""
-    descs = [_dp(1)]
-    existing = [_pre("sensor.a", "e1_1")]
-    assert const.predisable_entity_ids(descs, {1}, "e1", existing, before=existing) == []
-
-
-def test_an_already_disabled_entity_is_not_predisabled_again():
-    """Its disabler is kept: overwriting it would turn a user's choice into
-    the integration's."""
-    descs = [_dp(1)]
-    now = [_pre("sensor.a", "e1_1", "user")]
-    assert const.predisable_entity_ids(descs, {1}, "e1", now, before=[]) == []
-
-
-def test_predisable_matches_the_entity_on_the_datapoints_platform():
-    """A unique_id names one entity only together with its platform."""
-    descs = [{"pid": 1, "component": "binary_sensor"}]
-    now = [_pre("sensor.a", "e1_1"), _pre("binary_sensor.a", "e1_1")]
-    assert const.predisable_entity_ids(descs, {1}, "e1", now, before=[]) == [
-        "binary_sensor.a"
-    ]
-
-
 def test_entity_of_a_datapoint_still_on_the_plant_is_backed():
     d = [{"pid": 1, "component": "sensor"}]
     assert const.unbacked_entity_ids(d, "e1", [_ent("sensor.a", "e1_1")]) == []
