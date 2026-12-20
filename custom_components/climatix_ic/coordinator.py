@@ -25,6 +25,7 @@ from .const import (
     active_descriptors,
     poll_kind,
     poll_read_set,
+    retry_pids_left,
 )
 
 
@@ -62,7 +63,7 @@ class ClimatixCoordinator(DataUpdateCoordinator[dict]):
 
     def __init__(
         self, hass: HomeAssistant, client: ClimatixClient, scan_interval: int, entry_id: str,
-        descriptors: list[dict], empty: set[int], retry: list[int] | None = None,
+        descriptors: list[dict], empty: set[int], retry: set[int] | None = None,
         catch_up: bool = False,
     ) -> None:
         super().__init__(hass, LOGGER, name=DOMAIN, update_interval=timedelta(seconds=scan_interval))
@@ -75,12 +76,9 @@ class ClimatixCoordinator(DataUpdateCoordinator[dict]):
         # Startup, which sweeps nothing. Entities read it to be born disabled
         # (ADR 0004).
         self.empty: set[int] = empty
-        # Tree-tier datapoints that never read successfully (the sweep's
-        # failures). They jump the slice until they have read once. The tier
-        # filter keeps that invariant for every caller — poll_read_set only
-        # retries tree-tier pids anyway.
-        tree_pids = {d["pid"] for d in descriptors if d["tier"] == "tree"}
-        self._retry_pids: list[int] = [p for p in (retry or []) if p in tree_pids]
+        # Datapoints that never read successfully (the sweep's failures).
+        # The tree-tier ones jump the slice until they have read once.
+        self._retry_pids: set[int] = set(retry or [])
         # One-time whole-tree read after a Startup.
         self._catch_up = catch_up
         # The stable inverse of _catch_up, captured once at construction: True
@@ -132,12 +130,7 @@ class ClimatixCoordinator(DataUpdateCoordinator[dict]):
             # whose read failed — keep the value the last poll produced.
             data = dict(self.data or {})
             data.update(values)
-            # A retried datapoint leaves the queue once it has read successfully;
-            # one that was disabled in the meantime leaves too.
-            active_pids = {d["pid"] for d in active}
-            self._retry_pids = [
-                p for p in self._retry_pids if p in active_pids and p not in values
-            ]
+            self._retry_pids = retry_pids_left(self._retry_pids, active, values)
             self._polls += 1
             return data
         except AuthError as e:

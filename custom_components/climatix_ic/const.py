@@ -176,7 +176,7 @@ def poll_kind(polls: int, catch_up_pending: bool) -> Poll:
 def poll_read_set(
     active: list[dict],
     cursor: int,
-    retry_pids: list[int],
+    retry_pids: set[int],
     width: int,
     kind: Poll,
 ) -> tuple[list[dict], int]:
@@ -184,10 +184,11 @@ def poll_read_set(
 
     The overview tier is read every poll; the tree tier in a rotating slice of
     `width`, the whole tier on a catch-up poll, and not at all on a Startup's
-    first read. Datapoints in `retry_pids` (tree tier, never read
-    successfully) jump the slice until they have read once. Computing the
-    read set per poll is what keeps the cadence a per-datapoint property —
-    the seam the adaptive backoff layers onto.
+    first read. Tree-tier datapoints in `retry_pids` (never read
+    successfully) jump the slice until they have read once; an overview-tier
+    pid in there changes nothing, as that tier is read every poll anyway.
+    Computing the read set per poll is what keeps the cadence a per-datapoint
+    property — the seam the adaptive backoff layers onto.
 
     A handover poll has no read set: it takes the sweep's values for every
     descriptor, active or not.
@@ -200,8 +201,7 @@ def poll_read_set(
     tree = [d for d in active if d["tier"] == "tree"]
     if kind is Poll.CATCH_UP:
         return overview + tree, cursor
-    retry_set = set(retry_pids)
-    retry = [d for d in tree if d["pid"] in retry_set]
+    retry = [d for d in tree if d["pid"] in retry_pids]
     n = len(tree)
     if n:
         start = cursor % n
@@ -209,8 +209,21 @@ def poll_read_set(
         new_cursor = (cursor + len(slice_)) % n
     else:
         slice_, new_cursor = [], 0
-    read = overview + retry + [d for d in slice_ if d["pid"] not in retry_set]
+    read = overview + retry + [d for d in slice_ if d["pid"] not in retry_pids]
     return read, new_cursor
+
+
+def retry_pids_left(
+    retry_pids: set[int], active: list[dict], values: dict
+) -> set[int]:
+    """The retry queue after a poll that read `values` from `active`.
+
+    A datapoint leaves the queue once it has read — an empty reading counts,
+    it is a successful read — and also when it is no longer active: its
+    entity was disabled or deleted, so no poll would read it.
+    """
+    active_pids = {d["pid"] for d in active}
+    return {p for p in retry_pids if p in active_pids and p not in values}
 
 
 def dialog_counts(
