@@ -218,7 +218,7 @@ def dialog_counts(
     empty: set[int],
     failed: set[int],
     entry_id: str | None = None,
-    registry_entries: Iterable = (),
+    registry_entries: Iterable | None = None,
 ) -> tuple[int, int, int, int]:
     """(found, enabled, disabled, failed) for the confirmation dialog.
 
@@ -236,7 +236,7 @@ def dialog_counts(
     not polled.
     """
     existing = {
-        (r.domain, r.unique_id): bool(r.disabled_by) for r in registry_entries
+        (r.domain, r.unique_id): bool(r.disabled_by) for r in registry_entries or []
     }
     disabled = set()
     for d in descriptors:
