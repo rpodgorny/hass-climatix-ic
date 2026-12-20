@@ -81,14 +81,22 @@ async def async_setup_entry(hass: HomeAssistant, entry: ClimatixConfigEntry) -> 
     entry.runtime_data = coordinator
     swept = stashed is not None
     if swept:
-        # Persist the catalog so the next Startup skips the sweep. This runs
-        # before the options listener is registered below: async_update_entry
-        # fires update_listeners, so persisting after the listener exists
-        # would reload the entry and tear down the entities just built.
+        # Persist the catalog so the next Startup skips the sweep.
         hass.config_entries.async_update_entry(
             entry, data={**entry.data, CONF_DESCRIPTORS: coordinator.descriptors}
         )
-    entry.async_on_unload(entry.add_update_listener(_reload_on_options))
+    # The listener exists for the options (the scan interval). An entry
+    # update that leaves them alone — a reconfigure or a reauth storing new
+    # credentials — is reloaded by the flow that made it; reloading here as
+    # well would follow that Setup's load with a Startup, which throws the
+    # sweep's values away and reads the whole tree tier again.
+    loaded_options = dict(entry.options)
+
+    async def reload_on_options(hass: HomeAssistant, entry: ClimatixConfigEntry) -> None:
+        if dict(entry.options) != loaded_options:
+            await hass.config_entries.async_reload(entry.entry_id)
+
+    entry.async_on_unload(entry.add_update_listener(reload_on_options))
 
     # Snapshot before the platforms create anything: the pre-disable pass
     # below must never touch entities that already existed — their registry
@@ -164,7 +172,3 @@ def _warn_unbacked(
 async def async_unload_entry(hass: HomeAssistant, entry: ClimatixConfigEntry) -> bool:
     """Unload a config entry."""
     return await hass.config_entries.async_unload_platforms(entry, PLATFORMS)
-
-
-async def _reload_on_options(hass: HomeAssistant, entry: ClimatixConfigEntry) -> None:
-    await hass.config_entries.async_reload(entry.entry_id)
