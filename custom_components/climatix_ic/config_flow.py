@@ -74,26 +74,32 @@ class ClimatixConfigFlow(ConfigFlow, domain=DOMAIN):
         # The sweep's failure, recorded by the task so the progress step can
         # hand over without raising into the flow manager.
         self._discover_error: str | None = None
-        # A sweep failure, stashed so the credentials form it lands on shows
-        # it exactly once — the hop's re-render re-enters that step and would
-        # otherwise log in again and drop it.
+        # What the credentials form currently shows as its error. It is kept
+        # until the user submits the form again, not until it has been shown:
+        # after a failed sweep the form's step is re-entered with no input
+        # more than once (the done hop, Home Assistant's own progress
+        # callback, the frontend fetching the flow), and every one of those
+        # must render the same form.
         self._errors: dict[str, str] = {}
+        # Whether the reconfigure step ran before. Only its first call, the
+        # dialog opening, logs in with the saved credentials.
+        self._reconfigure_opened = False
 
     async def async_step_user(self, user_input: dict[str, Any] | None = None) -> ConfigFlowResult:
-        errors = self._take_errors()
         if user_input is not None:
+            self._errors = {}
             client = client_from(self.hass, user_input)
             try:
                 await client.login()
                 plants = await client.list_plants()
             except AuthError:
-                errors["base"] = "invalid_auth"
+                self._errors["base"] = "invalid_auth"
             except Exception:  # noqa: BLE001 - surfaced to the user as a generic error
                 LOGGER.exception("Climatix IC login failed")
-                errors["base"] = "cannot_connect"
+                self._errors["base"] = "cannot_connect"
             else:
                 if not plants:
-                    errors["base"] = "no_plants"
+                    self._errors["base"] = "no_plants"
                 else:
                     self._creds = user_input
                     self._plants = plants
@@ -101,7 +107,7 @@ class ClimatixConfigFlow(ConfigFlow, domain=DOMAIN):
                     if len(plants) == 1:
                         return await self._start_discover(plants[0])
                     return await self.async_step_plant()
-        return self.async_show_form(step_id="user", data_schema=USER_SCHEMA, errors=errors)
+        return self.async_show_form(step_id="user", data_schema=USER_SCHEMA, errors=self._errors)
 
     async def async_step_reauth(self, entry_data: dict[str, Any]) -> ConfigFlowResult:
         """Triggered when stored credentials stop working."""
@@ -137,15 +143,18 @@ class ClimatixConfigFlow(ConfigFlow, domain=DOMAIN):
         entry's plant land back on the credentials form.
         """
         entry = self._get_reconfigure_entry()
-        errors = self._take_errors()
-        if not user_input and errors:
-            # The hop's re-render re-entered this step after a failed sweep;
-            # show the failure once more instead of logging in again.
+        opening = not self._reconfigure_opened
+        self._reconfigure_opened = True
+        if not user_input and not opening:
+            # A re-render of the credentials form, typically after a failed
+            # sweep. It must not log in again: that would start another
+            # sweep nobody asked for and lose the failure.
             return self.async_show_form(
-                step_id="reconfigure", data_schema=USER_SCHEMA, errors=errors
+                step_id="reconfigure", data_schema=USER_SCHEMA, errors=self._errors
             )
-        # The first call arrives with no input (the dialog just opened);
-        # a non-empty dict is a resubmission of the credentials form.
+        self._errors = {}
+        # The opening call arrives with no input; a non-empty dict is a
+        # resubmission of the credentials form.
         if user_input:
             creds = {key: user_input[key] for key in _CREDENTIAL_KEYS}
         else:
@@ -155,22 +164,22 @@ class ClimatixConfigFlow(ConfigFlow, domain=DOMAIN):
             await client.login()
             plants = await client.list_plants()
         except AuthError:
-            errors["base"] = "invalid_auth"
+            self._errors["base"] = "invalid_auth"
         except Exception:  # noqa: BLE001
             LOGGER.exception("Climatix IC reconfigure failed")
-            errors["base"] = "cannot_connect"
+            self._errors["base"] = "cannot_connect"
         else:
             plant = next(
                 (p for p in plants if p["id"] == entry.data[CONF_PLANT_ID]), None
             )
             if plant is None:
-                errors["base"] = "plant_not_found"
+                self._errors["base"] = "plant_not_found"
             else:
                 self._client = client
                 self._creds = creds
                 return await self._start_discover(plant)
         return self.async_show_form(
-            step_id="reconfigure", data_schema=USER_SCHEMA, errors=errors
+            step_id="reconfigure", data_schema=USER_SCHEMA, errors=self._errors
         )
 
     async def async_step_plant(self, user_input: dict[str, Any] | None = None) -> ConfigFlowResult:
@@ -337,11 +346,6 @@ class ClimatixConfigFlow(ConfigFlow, domain=DOMAIN):
             await self.hass.config_entries.flow.async_configure(flow_id=self.flow_id)
         except UnknownFlow:
             pass  # the user closed the dialog; the sweep's result is dropped
-
-    def _take_errors(self) -> dict[str, str]:
-        """The sweep's failure, shown once on the credentials form it lands on."""
-        errors, self._errors = self._errors, {}
-        return errors
 
     def _on_progress(self, done: int, total: int) -> None:
         """Note the sweep's position and re-render the dialog, at most every
