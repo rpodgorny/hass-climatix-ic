@@ -82,7 +82,7 @@ class ClimatixCoordinator(DataUpdateCoordinator[dict]):
         # The stable inverse of _catch_up, captured once at construction: True
         # when this load follows a Setup, False on a Startup. Entities read it
         # to decide whether to assert their device display names — only a
-        # Setup may name a device, so a Startup passes Undefined and leaves
+        # Setup may name a device, so a Startup passes no name and leaves
         # the registry untouched (ADR 0001).
         self.swept = not catch_up
         self._cursor = 0

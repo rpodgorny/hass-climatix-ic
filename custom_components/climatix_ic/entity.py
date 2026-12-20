@@ -5,7 +5,6 @@ from __future__ import annotations
 from homeassistant.config_entries import ConfigEntry
 from homeassistant.helpers.device_registry import DeviceInfo
 from homeassistant.helpers.entity import async_generate_entity_id
-from homeassistant.helpers.typing import Undefined
 from homeassistant.helpers.update_coordinator import CoordinatorEntity
 
 from .const import (
@@ -47,27 +46,27 @@ class ClimatixEntity(CoordinatorEntity[ClimatixCoordinator]):
         if node:
             # One device per top-level tree node — the controller. Its display
             # name is built from the tree's raw caption by controller_device_name
-            # (format and fallback in that docstring). It is asserted only when
-            # this load follows a Setup; on a Startup the name stays
-            # Undefined, so the device-registry re-resolution HA runs on every
-            # entity add is a no-op: the controller and any user rename are left
-            # untouched (ADR 0001: Startup only reads the registry).
-            self._attr_device_info = DeviceInfo(
-                identifiers={(DOMAIN, controller_device_id(plant_id, node))},
-                name=controller_device_name(node["name"]) if coordinator.swept else Undefined,
-                manufacturer=MANUFACTURER,
-                model="Climatix IC",
-            )
+            # (format and fallback in that docstring).
+            identifier = controller_device_id(plant_id, node)
+            name = controller_device_name(node["name"])
         else:
             # Overview-only datapoints stay on the plant hub, which keeps its
-            # historical identity. Its name is asserted after a Setup like the
-            # controller names; a Startup leaves it alone.
-            self._attr_device_info = DeviceInfo(
-                identifiers={(DOMAIN, plant_id)},
-                name=entry.title if coordinator.swept else Undefined,
-                manufacturer=MANUFACTURER,
-                model="Climatix IC",
-            )
+            # historical identity.
+            identifier, name = plant_id, entry.title
+        device: dict = {
+            "identifiers": {(DOMAIN, identifier)},
+            "manufacturer": MANUFACTURER,
+            "model": "Climatix IC",
+        }
+        if coordinator.swept:
+            # A device is named only when this load follows a Setup. On a
+            # Startup the name is left out, so the device-registry update Home
+            # Assistant runs on every entity add leaves the name — and any
+            # user rename — untouched (ADR 0001: Startup only reads the
+            # registry). Left out rather than passed as a sentinel: the
+            # sentinel's import name differs between Home Assistant releases.
+            device["name"] = name
+        self._attr_device_info = DeviceInfo(**device)
 
     @property
     def _value(self):
