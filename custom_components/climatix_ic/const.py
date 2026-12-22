@@ -240,9 +240,10 @@ def dialog_counts(
     platform keeps that entity's state: pre-disable applies only to new
     entities, so on a reconfigure an empty datapoint the user enabled stays
     enabled and one the user disabled stays disabled. A new datapoint is
-    disabled when it is empty. An initial Setup passes no `registry_entries` —
-    any iterable of entity-registry entries exposing `.domain`, `.unique_id`
-    and `.disabled_by` — so every empty datapoint counts as disabled.
+    disabled when it is empty. `registry_entries` is any iterable of
+    entity-registry entries exposing `.domain`, `.unique_id` and
+    `.disabled_by`. An initial Setup has none to pass, so every empty
+    datapoint counts as disabled.
 
     found = enabled + disabled; failed is the subset of enabled that polling
     will retry — a read error never pre-disables, and a disabled entity is
