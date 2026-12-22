@@ -353,7 +353,7 @@ class ClimatixConfigFlow(ConfigFlow, domain=DOMAIN):
         try:
             await self.hass.config_entries.flow.async_configure(flow_id=self.flow_id)
         except UnknownFlow:
-            pass  # the user closed the dialog; the sweep's result is dropped
+            LOGGER.debug("Setup dialog closed before its sweep was handed over")
 
     def _on_progress(self, done: int, total: int) -> None:
         """Note the sweep's position and re-render the dialog, at most every
@@ -373,7 +373,7 @@ class ClimatixConfigFlow(ConfigFlow, domain=DOMAIN):
         try:
             await self.hass.config_entries.flow.async_configure(flow_id=self.flow_id)
         except UnknownFlow:
-            pass  # the user closed the dialog; the task's result is dropped
+            LOGGER.debug("Setup dialog closed while its sweep was running")
 
     def _stash_descriptors(self, result: SweepResult) -> None:
         """Hand the client and the sweep's findings to the entry setup.
