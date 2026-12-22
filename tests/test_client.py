@@ -837,6 +837,12 @@ def test_controller_device_name_falls_back_to_the_raw_caption():
     assert const.controller_device_name("") == ""
 
 
+def test_controller_device_id_is_the_plant_id_and_the_controller_pid():
+    # The format is the device's identity in the registry: a change here
+    # would orphan every existing controller device.
+    assert const.controller_device_id("P1", {"pid": 10, "name": "0.1 X"}) == "P1_10"
+
+
 # --- polling (const.py: what one poll reads) ---------------------------------
 
 def _desc(pid, tier):
@@ -941,6 +947,17 @@ def test_poll_read_set_empty_tree():
     read, cursor = const.poll_read_set(active, 0, set(), 8, const.Poll.SLICE)
     assert [d["pid"] for d in read] == [1]
     assert cursor == 0
+
+
+def test_poll_read_set_refuses_a_handover_poll():
+    # A handover poll takes the sweep's values; asking for its read set is a
+    # caller's mistake and must not quietly return one.
+    try:
+        const.poll_read_set([_desc(1, "overview")], 0, set(), 8, const.Poll.HANDOVER)
+    except ValueError:
+        pass
+    else:
+        raise AssertionError("a handover poll was given a read set")
 
 
 def test_dialog_counts_add_up():
