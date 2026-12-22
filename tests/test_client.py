@@ -398,8 +398,8 @@ def test_read_values_recovers_when_the_retry_succeeds():
 
 # --- discovery: the whole plant ---------------------------------------------
 
-def _tree_frame(menues=(), dps=()):
-    return {"Menues": list(menues), "DataPoints": list(dps)}
+def _tree_frame(menues=None, dps=None):
+    return {"Menues": menues or [], "DataPoints": dps or []}
 
 
 def _plant_client(page_dps, tree, reads, fetched):
