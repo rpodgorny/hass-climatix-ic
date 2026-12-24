@@ -412,7 +412,10 @@ class ClimatixClient:
         rows = []
         for e in data["DIE_Dp_Ary"]:
             dp = e["Dp_Obj"]
-            pid = _pid(dp["PlantItemId"])
+            raw = dp["PlantItemId"]
+            if raw in {0, "0"}:
+                continue  # separator entry
+            pid = _pid(raw)
             caption = (e.get("DpTxt_Obj", {}).get("Txt") or e.get("DpTxt_Obj", {}).get("TxtShort") or f"dp{pid}").strip()
             rows.append({"pid": pid, "caption": caption, "path": None, "selector": None, "node": None})
         return rows

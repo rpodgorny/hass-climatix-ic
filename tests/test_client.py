@@ -523,6 +523,21 @@ def test_sweep_skips_separators_and_secrets():
     assert fetched == [14], "separators and secrets must never be read"
 
 
+def test_sweep_skips_zero_pid_page_rows():
+    """pid-0 placeholders on the overview page are separators, not reads."""
+    tree = {"1": _tree_frame(dps=[])}
+    fetched = []
+    c = _plant_client(
+        [(0, "Datapoint not available"), (0, "Datapoint not available"), (14, "Fault text")],
+        tree,
+        {0: ("placeholder", ""), 14: ("ok", "")},
+        fetched,
+    )
+    result = asyncio.run(c.sweep())
+    assert [d["pid"] for d in result.descriptors] == [14]
+    assert fetched == [14], "zero-pid page placeholders must never be read"
+
+
 def test_sweep_secret_pid_wins_across_page_and_tree():
     """A secret occurrence anywhere suppresses that pid in both sources."""
     tree = {
