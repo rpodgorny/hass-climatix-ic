@@ -23,6 +23,7 @@ from .const import (
     TREE_SLICE_WIDTH,
     Poll,
     active_descriptors,
+    failed_tree_pids,
     poll_kind,
     poll_read_set,
     retry_pids_left,
@@ -108,10 +109,13 @@ class ClimatixCoordinator(DataUpdateCoordinator[dict]):
         try:
             kind = poll_kind(self._polls, self._catch_up)
             if kind is Poll.HANDOVER:
-                # The sweep cache holds every value, so hand them all to the
-                # entities (they are born with values) and give the sweep's
-                # fused-out datapoints one more read.
-                values = await self.client.read_values(self.descriptors)
+                # Hand over cached values for every descriptor, but fetch
+                # uncached values only for entities present and enabled.
+                active = self._active(self.descriptors)
+                fetch_pids = {d["pid"] for d in active}
+                values = await self.client.read_values(
+                    self.descriptors, fetch_pids=fetch_pids
+                )
                 data = dict(self.data or {})
                 data.update(values)
                 self._polls += 1
@@ -121,10 +125,11 @@ class ClimatixCoordinator(DataUpdateCoordinator[dict]):
                 active, self._cursor, self._retry_pids, TREE_SLICE_WIDTH, kind
             )
             values = await self.client.read_values(read_set)
-            # The catch-up is spent only once the read it covers succeeded: a
-            # session-level failure must not burn it, or the tree tier sits
-            # behind stale values for a full slice cycle.
+            # A session-level exception skips this block and leaves catch-up
+            # pending. Per-datapoint failures are queued for the next slice;
+            # the catch-up itself is then spent.
             if kind is Poll.CATCH_UP:
+                self._retry_pids.update(failed_tree_pids(read_set, values))
                 self._catch_up = False
             # Stale beats unknown: datapoints outside this read set — and ones
             # whose read failed — keep the value the last poll produced.

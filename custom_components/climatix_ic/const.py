@@ -184,14 +184,17 @@ def poll_read_set(
 
     The overview tier is read every poll; the tree tier in a rotating slice of
     `width`, the whole tier on a catch-up poll, and not at all on a Startup's
-    first read. Tree-tier datapoints in `retry_pids` (never read
-    successfully) jump the slice until they have read once; an overview-tier
-    pid in there changes nothing, as that tier is read every poll anyway.
-    Computing the read set per poll is what keeps the cadence a per-datapoint
-    property — the seam the adaptive backoff layers onto.
+    first read. Within each rotating tree window, datapoints in `retry_pids`
+    (never read successfully) jump ahead of fresh reads until they have read
+    once; an overview-tier pid in there changes nothing, as that tier is read
+    every poll anyway. Rotating the window prevents a retry backlog from
+    starving later datapoints. A slice poll reads at most `width` tree
+    datapoints. Computing the read set per poll is what keeps the cadence a
+    per-datapoint property — the seam the adaptive backoff layers onto.
 
-    A handover poll has no read set: it takes the sweep's values for every
-    descriptor, active or not.
+    A handover poll has no read set: it takes the sweep's cached values for
+    every descriptor, active or not, and only fetches uncached values for
+    active descriptors.
     """
     if kind is Poll.HANDOVER:
         raise ValueError("a handover poll reads the sweep's cache, not a read set")
@@ -201,7 +204,6 @@ def poll_read_set(
     tree = [d for d in active if d["tier"] == "tree"]
     if kind is Poll.CATCH_UP:
         return overview + tree, cursor
-    retry = [d for d in tree if d["pid"] in retry_pids]
     n = len(tree)
     if n:
         start = cursor % n
@@ -209,8 +211,18 @@ def poll_read_set(
         new_cursor = (cursor + len(slice_)) % n
     else:
         slice_, new_cursor = [], 0
-    read = overview + retry + [d for d in slice_ if d["pid"] not in retry_pids]
+    retry = [d for d in slice_ if d["pid"] in retry_pids]
+    slice_read = [d for d in slice_ if d["pid"] not in retry_pids]
+    read = overview + retry + slice_read
     return read, new_cursor
+
+
+def failed_tree_pids(read_set: list[dict], values: dict) -> set[int]:
+    """Tree pids requested but absent from a successful read result."""
+    return {
+        d["pid"] for d in read_set
+        if d["tier"] == "tree" and d["pid"] not in values
+    }
 
 
 def retry_pids_left(

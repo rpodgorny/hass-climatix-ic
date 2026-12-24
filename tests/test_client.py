@@ -333,6 +333,32 @@ def test_read_values_skips_datapoints_whose_read_fails():
     assert values == {2: "5"}, "the failed datapoint must be omitted, not None"
 
 
+def test_read_values_filters_network_reads_but_keeps_cached_values():
+    """Handover reuses every cached value but fetches only allowed pids."""
+    tree = {"1": _tree_frame(dps=[
+        {"PlantItemId": 1, "Txt": "One"},
+        {"PlantItemId": 2, "Txt": "Two"},
+        {"PlantItemId": 3, "Txt": "Three"},
+        {"PlantItemId": 4, "Txt": "Four"},
+    ])}
+    reads = {
+        1: ("cached-1", ""),
+        2: ("", ""),
+        3: RuntimeError("down"),
+        4: RuntimeError("down"),
+    }
+    fetched = []
+    c = _plant_client([], tree, reads, fetched)
+    result = asyncio.run(c.sweep())
+    reads[3] = ("value-3", "")
+    fetched.clear()
+    values = asyncio.run(c.read_values(
+        result.descriptors, fetch_pids={3}
+    ))
+    assert values == {1: "cached-1", 2: None, 3: "value-3"}
+    assert fetched == [3], "uncached pid 4 must not be fetched"
+
+
 @contextlib.contextmanager
 def _logged():
     """The integration's log records emitted inside the block, any level."""
@@ -495,6 +521,26 @@ def test_sweep_skips_separators_and_secrets():
     result = asyncio.run(c.sweep())
     assert [d["pid"] for d in result.descriptors] == [14]
     assert fetched == [14], "separators and secrets must never be read"
+
+
+def test_sweep_secret_pid_wins_across_page_and_tree():
+    """A secret occurrence anywhere suppresses that pid in both sources."""
+    tree = {
+        "1": _tree_frame(dps=[
+            {"PlantItemId": 42, "Txt": "OZW activation key"},
+            {"PlantItemId": 457, "Txt": "Some other caption"},
+        ]),
+    }
+    fetched = []
+    c = _plant_client(
+        [(42, "Temp"), (457, "Temp")],
+        tree,
+        {42: ("should not be read", ""), 457: ("should not be read", "")},
+        fetched,
+    )
+    result = asyncio.run(c.sweep())
+    assert result.descriptors == []
+    assert fetched == [], "a secret on either source must suppress the pid everywhere"
 
 
 def test_sweep_retry_fuse_fail_then_succeed():
@@ -894,6 +940,17 @@ def test_catch_up_stays_due_until_one_succeeds():
     assert const.poll_kind(polls=3, catch_up_pending=True) is const.Poll.CATCH_UP
 
 
+def test_failed_tree_pids_queues_only_failed_tree_reads():
+    """An empty reading is success; only missing tree values need a retry."""
+    read_set = [
+        {"pid": 1, "tier": "overview"},
+        {"pid": 2, "tier": "tree"},
+        {"pid": 3, "tier": "tree"},
+    ]
+    values = {1: "overview", 2: None}
+    assert const.failed_tree_pids(read_set, values) == {3}
+
+
 def test_every_other_poll_reads_a_slice():
     assert const.poll_kind(polls=1, catch_up_pending=False) is const.Poll.SLICE
     assert const.poll_kind(polls=7, catch_up_pending=False) is const.Poll.SLICE
@@ -905,6 +962,33 @@ def test_poll_read_set_retry_jumps_the_queue():
     active = [_desc(1, "overview"), _desc(2, "tree"), _desc(3, "tree")]
     read, _ = const.poll_read_set(active, 0, {3}, 8, const.Poll.SLICE)
     assert [d["pid"] for d in read] == [1, 3, 2]
+
+
+def test_poll_read_set_caps_retry_reads_to_the_tree_budget():
+    """Retries cannot turn a slice poll into a whole-tree poll."""
+    active = [{"pid": 1, "tier": "overview"}] + [
+        {"pid": p, "tier": "tree"} for p in range(2, 20)
+    ]
+    read, _ = const.poll_read_set(
+        active, 0, set(range(2, 20)), 8, const.Poll.SLICE
+    )
+    tree_reads = [d for d in read if d["tier"] == "tree"]
+    assert len(tree_reads) == 8
+    assert [d["pid"] for d in tree_reads] == list(range(2, 10))
+
+
+def test_poll_read_set_rotates_retries_and_slice_without_starvation():
+    """A retry backlog must not pin one prefix or suppress fresh reads."""
+    active = [_desc(1, "overview")] + [
+        _desc(p, "tree") for p in range(2, 14)
+    ]
+    retry_pids = set(range(2, 11))
+    read1, cursor = const.poll_read_set(active, 0, retry_pids, 8, const.Poll.SLICE)
+    read2, _ = const.poll_read_set(active, cursor, retry_pids, 8, const.Poll.SLICE)
+    tree1 = [d["pid"] for d in read1 if d["tier"] == "tree"]
+    tree2 = [d["pid"] for d in read2 if d["tier"] == "tree"]
+    assert len(tree1) == len(tree2) == 8
+    assert set(tree1) | set(tree2) == set(range(2, 14))
 
 
 def test_poll_read_set_reads_an_overview_datapoint_once_even_when_it_is_queued():

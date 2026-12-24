@@ -165,6 +165,18 @@ def is_secret(caption: str, pid: int) -> bool:
     return SECRET_CAPTION in caption.lower() or pid == SECRET_PID
 
 
+def _dedupe_rows(rows: list[dict], excluded_pids: set[int]) -> list[dict]:
+    """Keep the first row per pid, excluding pids secret in any source."""
+    seen = set()
+    result = []
+    for r in rows:
+        if r["pid"] in excluded_pids or r["pid"] in seen:
+            continue
+        seen.add(r["pid"])
+        result.append(r)
+    return result
+
+
 def _pid(raw) -> int:
     """PlantItemId as an int; the frames always carry a number."""
     return int(raw)
@@ -395,16 +407,13 @@ class ClimatixClient:
     # --- high level --------------------------------------------------------
 
     async def _page_rows(self) -> list[dict]:
-        """The overview page's datapoints: deduplicated, secrets dropped."""
+        """Raw overview rows; sweep() filters secrets and deduplicates globally."""
         data = await self._ajax("getDiagramPage", plantItemId=await self._entry_page_id())
-        rows, seen = [], set()
+        rows = []
         for e in data["DIE_Dp_Ary"]:
             dp = e["Dp_Obj"]
             pid = _pid(dp["PlantItemId"])
             caption = (e.get("DpTxt_Obj", {}).get("Txt") or e.get("DpTxt_Obj", {}).get("TxtShort") or f"dp{pid}").strip()
-            if pid in seen or is_secret(caption, pid):
-                continue
-            seen.add(pid)
             rows.append({"pid": pid, "caption": caption, "path": None, "selector": None, "node": None})
         return rows
 
@@ -424,13 +433,13 @@ class ClimatixClient:
                 await self._relogin()
 
     async def _tree_rows(self) -> list[dict]:
-        """Every datapoint in the device tree, with its path and controller.
+        """Raw device-tree rows; sweep() filters secrets and deduplicates globally.
 
         Walks the menus from the home node, skipping separator entries (pid 0,
-        no caption) and blocklisted datapoints; a datapoint seen twice is kept
-        at its first sighting.
+        no caption). Secret filtering and first-sighting deduplication happen
+        after the page and tree have both been read.
         """
-        rows, seen, visited = [], set(), set()
+        rows, visited = [], set()
 
         async def walk(node: int, path: str, node_info: dict | None) -> None:
             if node in visited:
@@ -445,9 +454,6 @@ class ClimatixClient:
                     continue  # separator entry
                 pid = _pid(raw)
                 caption = str(e.get("Txt") or e.get("TxtShort") or "").strip()
-                if pid in seen or is_secret(caption, pid):
-                    continue
-                seen.add(pid)
                 rows.append({
                     "pid": pid,
                     "caption": caption or f"dp{pid}",
@@ -506,6 +512,14 @@ class ClimatixClient:
         self._discovered_values = {}
         page = await self._page_rows()
         tree = await self._tree_rows()
+        secret_pids = {
+            r["pid"] for r in page if is_secret(r["caption"], r["pid"])
+        }
+        secret_pids.update(
+            r["pid"] for r in tree if is_secret(r["caption"], r["pid"])
+        )
+        page = _dedupe_rows(page, secret_pids)
+        tree = _dedupe_rows(tree, secret_pids)
 
         tree_by_pid = {r["pid"]: r for r in tree}
         rows = [{**(tree_by_pid.get(r["pid"]) or r), "tier": "overview"} for r in page]
@@ -586,14 +600,18 @@ class ClimatixClient:
                 queue.append(r)  # re-queue to the back; the fuse is per pid
         return SweepResult(descriptors, empty, failed)
 
-    async def read_values(self, descriptors: list[dict]) -> dict[int, str | None]:
-        """Read every descriptor's value, re-logging in once on session expiry.
+    async def read_values(
+        self, descriptors: list[dict], *, fetch_pids: set[int] | None = None
+    ) -> dict[int, str | None]:
+        """Read descriptor values, re-logging in once on session expiry.
 
         Values the last sweep() already read are reused rather than fetched
         again; the cache is consumed here, so every later poll reads fresh.
-        A datapoint whose read fails for a reason other than session expiry is
-        left out of the result: the coordinator merges into its data, so the
-        entity keeps its last known value — stale beats unknown.
+        `fetch_pids` limits new network reads; cached values are always reused.
+        None means every uncached descriptor may be fetched. A datapoint whose
+        read fails for a reason other than session expiry is left out of the
+        result: the coordinator merges into its data, so the entity keeps its
+        last known value — stale beats unknown.
         """
         cached = self._discovered_values
         self._discovered_values = {}
@@ -605,7 +623,7 @@ class ClimatixClient:
                     pid = d["pid"]
                     if pid in cached:
                         out[pid] = cached[pid]
-                    else:
+                    elif fetch_pids is None or pid in fetch_pids:
                         try:
                             out[pid] = (await self.get_dp(pid))[0]
                         except SessionExpired:
